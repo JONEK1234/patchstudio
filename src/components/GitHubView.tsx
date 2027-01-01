@@ -5,6 +5,7 @@ import {
   ClipboardPaste,
   Copy,
   ExternalLink,
+  FileText,
   GitBranch,
   Github,
   KeyRound,
@@ -13,7 +14,7 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { GitHubConfig, GitHubRepoSummary, GitHubUser, Project } from '../types';
 import { DEFAULT_CF2_SEED, decodeCf2, encodeCf2 } from '../utils/cf2Decoder';
 import { buildCf2ProjectIntegration } from '../utils/cf2Template';
@@ -81,12 +82,66 @@ export function GitHubView({
 
   const [pushing, setPushing] = useState(false);
   const [progressMsg, setProgressMsg] = useState('');
+  const [uploadingLog, setUploadingLog] = useState<string[]>([]);
+  const [showQueuedFiles, setShowQueuedFiles] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successInfo, setSuccessInfo] = useState<{
     commitUrl: string;
     repoUrl: string;
     vercelImportUrl: string;
+    uploadedFiles: string[];
+    veidTimestamp: string;
   } | null>(null);
+
+  const queuedFilesPreview = useMemo(() => {
+    const latestHistory =
+      project.history && project.history.length > 0
+        ? project.history.reduce((latest, entry) =>
+            entry.timestamp > latest.timestamp ? entry : latest
+          )
+        : null;
+    const modifiedSet = new Set(latestHistory?.filesChanged || []);
+
+    const items: Array<{ path: string; tag: 'veid' | 'modified' | 'auto' | null }> = [];
+    const seen = new Set<string>();
+
+    for (const f of project.files) {
+      if (f.path === 'VEid' || seen.has(f.path)) continue;
+      seen.add(f.path);
+      items.push({
+        path: f.path,
+        tag: modifiedSet.has(f.path) ? 'modified' : null,
+      });
+    }
+
+    const hasRootIndex = seen.has('index.html') || Array.from(seen).some((p) => p.toLowerCase() === 'index.html');
+    if (!hasRootIndex) {
+      const candidateHtml =
+        project.files.find((f) => !f.isBinary && !f.path.includes('/') && /\.html?$/i.test(f.path)) ||
+        project.files.find((f) => !f.isBinary && /(^|\/)index\.html?$/i.test(f.path)) ||
+        project.files.find((f) => !f.isBinary && /\.html?$/i.test(f.path));
+      if (candidateHtml) {
+        seen.add('index.html');
+        items.push({ path: 'index.html', tag: 'auto' });
+      }
+    }
+
+    if (config.includeVercelJson && !seen.has('vercel.json')) {
+      seen.add('vercel.json');
+      items.push({ path: 'vercel.json', tag: 'auto' });
+    }
+
+    items.push({ path: 'VEid', tag: 'veid' });
+
+    const rank = (tag: 'veid' | 'modified' | 'auto' | null) =>
+      tag === 'veid' ? 0 : tag === 'modified' ? 1 : tag === 'auto' ? 2 : 3;
+
+    return {
+      items: items.sort((a, b) => rank(a.tag) - rank(b.tag)),
+      modifiedCount: items.filter((i) => i.tag === 'modified').length,
+      latestLabel: latestHistory?.label || null,
+    };
+  }, [project.files, project.history, config.includeVercelJson]);
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -471,10 +526,11 @@ export function GitHubView({
     setPushing(true);
     setError(null);
     setSuccessInfo(null);
+    setUploadingLog([]);
 
     try {
       if (authMode === 'oauth') {
-        setProgressMsg('Creo il repository e carico i file su GitHub...');
+        setProgressMsg(`Caricamento ${queuedFilesPreview.items.length} file su GitHub (incluso VEid)...`);
         const res = await fetch('/api/github/push', {
           method: 'POST',
           credentials: 'include',
@@ -503,11 +559,19 @@ export function GitHubView({
           commitUrl?: string;
           repoUrl?: string;
           vercelImportUrl?: string;
+          uploadedFiles?: string[];
+          veidTimestamp?: string;
           error?: string;
         };
         if (!res.ok || !data.commitUrl || !data.repoUrl || !data.vercelImportUrl) {
           throw new Error(data.error || 'Errore durante la pubblicazione su GitHub.');
         }
+
+        const confirmedFiles =
+          Array.isArray(data.uploadedFiles) && data.uploadedFiles.length > 0
+            ? data.uploadedFiles
+            : queuedFilesPreview.items.map((item) => item.path);
+        const confirmedVeidTs = data.veidTimestamp || new Date().toISOString();
 
         const nextCfg: GitHubConfig = {
           ...config,
@@ -520,10 +584,13 @@ export function GitHubView({
         };
         setConfig(nextCfg);
         onUpdateGitHubConfig(nextCfg);
+        setUploadingLog(confirmedFiles);
         setSuccessInfo({
           commitUrl: data.commitUrl,
           repoUrl: data.repoUrl,
           vercelImportUrl: data.vercelImportUrl,
+          uploadedFiles: confirmedFiles,
+          veidTimestamp: confirmedVeidTs,
         });
       } else {
         let targetOwner = config.owner.trim() || user.login;
@@ -560,6 +627,11 @@ export function GitHubView({
           files: project.files,
           includeVercelJson: config.includeVercelJson,
           onProgress: setProgressMsg,
+          onFileUploaded: (uploadedPath) => {
+            setUploadingLog((prev) =>
+              prev.includes(uploadedPath) ? prev : [...prev, uploadedPath]
+            );
+          },
         });
 
         const nextCfg: GitHubConfig = {
@@ -577,6 +649,8 @@ export function GitHubView({
           commitUrl: result.commitUrl,
           repoUrl: result.repoUrl,
           vercelImportUrl: result.vercelImportUrl,
+          uploadedFiles: result.uploadedFiles,
+          veidTimestamp: result.veidTimestamp,
         });
       }
     } catch (err) {
@@ -997,9 +1071,89 @@ export function GitHubView({
             </div>
           </div>
 
+          {/* Preview of exact files queued for GitHub upload (with VEid and modified highlights) */}
+          <div className="rounded-xl bg-slate-50 dark:bg-[#181C24] border border-slate-200 dark:border-[#2A3140] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowQueuedFiles((v) => !v)}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-[#1F2530] transition-colors"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <FileText className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                <span className="truncate">
+                  File che verranno caricati ({queuedFilesPreview.items.length})
+                </span>
+                {queuedFilesPreview.modifiedCount > 0 && (
+                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                    {queuedFilesPreview.modifiedCount} modificati
+                  </span>
+                )}
+              </span>
+              {showQueuedFiles ? (
+                <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              )}
+            </button>
+
+            {showQueuedFiles && (
+              <div className="border-t border-slate-200 dark:border-[#2A3140] px-3 py-2 max-h-48 overflow-y-auto space-y-1">
+                {queuedFilesPreview.latestLabel && queuedFilesPreview.modifiedCount > 0 && (
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 pb-1">
+                    Ultima modifica: {queuedFilesPreview.latestLabel}
+                  </p>
+                )}
+                {queuedFilesPreview.items.map((item) => (
+                  <div
+                    key={item.path}
+                    className="flex items-center justify-between gap-2 text-[11px] font-mono py-0.5"
+                  >
+                    <span className="truncate text-slate-700 dark:text-slate-200">
+                      {item.path}
+                    </span>
+                    {item.tag === 'veid' && (
+                      <span className="shrink-0 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 font-sans text-[10px] font-semibold">
+                        aggiornato ora
+                      </span>
+                    )}
+                    {item.tag === 'modified' && (
+                      <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 font-sans text-[10px] font-semibold">
+                        modificato
+                      </span>
+                    )}
+                    {item.tag === 'auto' && (
+                      <span className="shrink-0 px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/40 text-blue-800 dark:text-blue-300 font-sans text-[10px] font-semibold">
+                        auto
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {error && <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
           {progressMsg && (
-            <p className="text-xs text-blue-600 dark:text-blue-400">{progressMsg}</p>
+            <p className="text-xs text-blue-600 dark:text-blue-400 break-words">{progressMsg}</p>
+          )}
+
+          {pushing && uploadingLog.length > 0 && (
+            <div className="rounded-xl bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-900/50 p-3 space-y-1.5">
+              <p className="text-[11px] font-semibold text-blue-800 dark:text-blue-300">
+                File caricati finora ({uploadingLog.length}/{queuedFilesPreview.items.length})
+              </p>
+              <div className="max-h-36 overflow-y-auto space-y-0.5">
+                {uploadingLog.map((filePath) => (
+                  <div
+                    key={filePath}
+                    className="flex items-center gap-1.5 text-[11px] font-mono text-blue-900 dark:text-blue-200"
+                  >
+                    <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span className="truncate">{filePath}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
 
           {(() => {
@@ -1055,10 +1209,45 @@ export function GitHubView({
 
           {successInfo && (
             <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-3">
-              <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
-                <Check className="w-4 h-4" />
-                <span>Tutto caricato su GitHub! Ultimo passo:</span>
-              </p>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>
+                    Caricati {successInfo.uploadedFiles.length} file su GitHub (incluso{' '}
+                    <span className="font-mono">VEid</span>)!
+                  </span>
+                </p>
+                <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200">
+                  VEid:{' '}
+                  {(() => {
+                    try {
+                      return new Date(successInfo.veidTimestamp).toLocaleTimeString('it-IT');
+                    } catch {
+                      return 'ora';
+                    }
+                  })()}
+                </span>
+              </div>
+
+              <div className="rounded-lg bg-white/80 dark:bg-[#111722] border border-emerald-200/80 dark:border-emerald-800/40 p-2.5 max-h-44 overflow-y-auto space-y-1">
+                {successInfo.uploadedFiles.map((filePath) => (
+                  <div
+                    key={filePath}
+                    className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-800 dark:text-slate-200"
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="truncate">{filePath}</span>
+                    </span>
+                    {filePath === 'VEid' && (
+                      <span className="shrink-0 font-sans text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        confermato ora
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+
               <div className="flex flex-wrap gap-2.5">
                 <a
                   href={successInfo.vercelImportUrl}

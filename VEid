@@ -1,0 +1,67 @@
+VEid - PatchStudio GitHub Sync Marker
+=====================================
+Stato: AGGIORNATO ORA
+Repository: JONEK1234/patchstudio
+Branch: main
+Data/Ora (IT): 01/01/27, 22:19:53
+Data/Ora (ISO): 2027-01-01T21:19:53.624Z
+Messaggio commit: Aggiornamento da PatchStudio
+Totale file caricati: 54
+
+File caricati in questo aggiornamento:
+- index.html
+- .env.example
+- api/preview/bundle.ts
+- metadata.json
+- package.json
+- server.ts
+- server/oauthHelpers.ts
+- server/previewBundler.ts
+- src/App.tsx
+- src/components/AssistantPanel.tsx
+- src/components/CodeEditor.tsx
+- src/components/CodeStudioView.tsx
+- src/components/DiffModal.tsx
+- src/components/ExportView.tsx
+- src/components/FileExplorer.tsx
+- src/components/FullscreenHtmlViewer.tsx
+- src/components/GitHubView.tsx
+- src/components/MobileSaveSheet.tsx
+- src/components/PreviewPane.tsx
+- src/components/ProjectManagerModal.tsx
+- src/components/PWAInstallButton.tsx
+- src/components/PwaView.tsx
+- src/components/SnippetsView.tsx
+- src/components/StudioGeminiPanel.tsx
+- src/components/StudioImproveTab.tsx
+- src/components/StudioQuickEditModal.tsx
+- src/components/TopBar.tsx
+- src/hooks/useOnlineStatus.ts
+- src/hooks/usePWAInstall.ts
+- src/index.css
+- src/main.tsx
+- src/types.ts
+- src/utils/bundler.ts
+- src/utils/cf2Decoder.ts
+- src/utils/cf2Template.ts
+- src/utils/codeStudio.ts
+- src/utils/fileSniffer.ts
+- src/utils/githubSync.ts
+- src/utils/iphoneDownload.ts
+- src/utils/mhtmlParser.ts
+- src/utils/patchEngine.ts
+- src/utils/previewAssets.ts
+- src/utils/protocolEngine.ts
+- src/utils/pwaGenerator.ts
+- src/utils/smartSelect.ts
+- src/utils/storage.ts
+- src/utils/templates.ts
+- src/utils/visualEditEngine.ts
+- tsconfig.json
+- VERCEL_FIX_OK.md
+- vercel.json
+- vite.config.ts
+- vite.single.config.ts
+- VEid
+
+Nota sicurezza: questo file non contiene token o chiavi segrete.

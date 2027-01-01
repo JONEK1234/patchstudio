@@ -412,6 +412,35 @@ app.post('/api/github/push', async (req, res) => {
       targetBranch = created.default_branch || 'main';
     }
 
+    const nowDate = new Date();
+    const veidTimestamp = nowDate.toISOString();
+    const filePathsWithoutVeid = sanitizedFiles
+      .map((f) => f.path)
+      .filter((p) => p !== 'VEid');
+    const allUploadedPaths = [...filePathsWithoutVeid, 'VEid'];
+    const veidContent = [
+      'VEid - PatchStudio GitHub Sync Marker',
+      '=====================================',
+      `Stato: AGGIORNATO ORA`,
+      `Repository: ${targetOwner}/${repoName}`,
+      `Branch: ${targetBranch}`,
+      `Data/Ora (ISO): ${veidTimestamp}`,
+      `Messaggio commit: ${commitMsg}`,
+      `Totale file caricati: ${allUploadedPaths.length}`,
+      '',
+      'File caricati in questo aggiornamento:',
+      ...allUploadedPaths.map((p) => `- ${p}`),
+      '',
+      'Nota sicurezza: questo file non contiene token o chiavi segrete.',
+    ].join('\n');
+
+    const veidIdx = sanitizedFiles.findIndex((f) => f.path === 'VEid');
+    if (veidIdx >= 0) {
+      sanitizedFiles[veidIdx] = { path: 'VEid', content: veidContent, isBinary: false };
+    } else {
+      sanitizedFiles.push({ path: 'VEid', content: veidContent, isBinary: false });
+    }
+
     const repoApi = `/repos/${encodeURIComponent(targetOwner)}/${encodeURIComponent(repoName)}`;
 
     let parentCommitSha: string | null = null;
@@ -512,6 +541,8 @@ app.post('/api/github/push', async (req, res) => {
       commitUrl: newCommit.html_url,
       repoUrl,
       vercelImportUrl: `https://vercel.com/new/import?s=${encodeURIComponent(repoUrl)}`,
+      uploadedFiles: sanitizedFiles.map((f) => f.path),
+      veidTimestamp,
     });
   } catch (err) {
     console.error('GitHub push error:', err);
@@ -561,6 +592,7 @@ const SELF_SOURCE_ROOT_FILES = new Set([
   'server.ts',
   '.env.example',
   'VERCEL_FIX_OK.md',
+  'VEid',
 ]);
 const SELF_SOURCE_DIRS = ['src', 'server', 'api'];
 const SELF_SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|css|html|json|md|svg)$/i;

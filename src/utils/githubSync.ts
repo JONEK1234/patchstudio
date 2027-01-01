@@ -146,6 +146,51 @@ export interface PushResult {
   commitUrl: string;
   repoUrl: string;
   vercelImportUrl: string;
+  uploadedFiles: string[];
+  veidTimestamp: string;
+}
+
+export function buildVeidMarkerContent(options: {
+  owner: string;
+  repo: string;
+  branch: string;
+  commitMessage: string;
+  filePaths: string[];
+  timestamp?: Date;
+}): string {
+  const now = options.timestamp ?? new Date();
+  const iso = now.toISOString();
+  let localIt = iso;
+  try {
+    localIt = now.toLocaleString('it-IT', {
+      dateStyle: 'short',
+      timeStyle: 'medium',
+    });
+  } catch {
+    // fallback to ISO string
+  }
+
+  const ordered = [
+    ...options.filePaths.filter((p) => p !== 'VEid'),
+    'VEid',
+  ];
+
+  return [
+    'VEid - PatchStudio GitHub Sync Marker',
+    '=====================================',
+    'Stato: AGGIORNATO ORA',
+    `Repository: ${options.owner}/${options.repo}`,
+    `Branch: ${options.branch}`,
+    `Data/Ora (IT): ${localIt}`,
+    `Data/Ora (ISO): ${iso}`,
+    `Messaggio commit: ${options.commitMessage}`,
+    `Totale file caricati: ${ordered.length}`,
+    '',
+    'File caricati in questo aggiornamento:',
+    ...ordered.map((p) => `- ${p}`),
+    '',
+    'Nota sicurezza: questo file non contiene token o chiavi segrete.',
+  ].join('\n');
 }
 
 export async function pushFilesToGitHub(options: {
@@ -157,10 +202,22 @@ export async function pushFilesToGitHub(options: {
   files: ProjectFile[];
   includeVercelJson: boolean;
   onProgress?: (msg: string) => void;
+  onFileUploaded?: (path: string, completed: number, total: number) => void;
 }): Promise<PushResult> {
-  const { token, owner, repo, branch, commitMessage, files, includeVercelJson, onProgress } = options;
+  const {
+    token,
+    owner,
+    repo,
+    branch,
+    commitMessage,
+    files,
+    includeVercelJson,
+    onProgress,
+    onFileUploaded,
+  } = options;
   const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const targetBranch = branch.trim() || 'main';
+  const effectiveCommitMsg = commitMessage.trim() || 'Aggiornamento da PatchStudio';
 
   const filesToPush: ProjectFile[] = [...files];
 
@@ -188,6 +245,32 @@ export async function pushFilesToGitHub(options: {
     });
   }
 
+  // Always upsert a fresh VEid marker file proving this exact push happened now
+  const nowDate = new Date();
+  const veidTimestamp = nowDate.toISOString();
+  const veidContent = buildVeidMarkerContent({
+    owner,
+    repo,
+    branch: targetBranch,
+    commitMessage: effectiveCommitMsg,
+    filePaths: filesToPush.map((f) => f.path),
+    timestamp: nowDate,
+  });
+  const existingVeidIdx = filesToPush.findIndex((f) => f.path === 'VEid');
+  if (existingVeidIdx >= 0) {
+    filesToPush[existingVeidIdx] = {
+      path: 'VEid',
+      content: veidContent,
+      updatedAt: nowDate.getTime(),
+    };
+  } else {
+    filesToPush.push({
+      path: 'VEid',
+      content: veidContent,
+      updatedAt: nowDate.getTime(),
+    });
+  }
+
   onProgress?.('Controllo branch esistente...');
   let parentCommitSha: string | null = null;
   let baseTreeSha: string | null = null;
@@ -206,8 +289,8 @@ export async function pushFilesToGitHub(options: {
     baseTreeSha = commitData.tree.sha;
   } catch {
     // Repository might be completely empty — bootstrap first file via Contents API
-    onProgress?.('Inizializzazione repository vuoto...');
     const seedFile = filesToPush[0];
+    onProgress?.(`Inizializzazione repository vuoto con ${seedFile.path}...`);
     const encodedSeed = seedFile.isBinary
       ? extractRawBase64(seedFile.content)
       : utf8ToBase64(seedFile.content);
@@ -218,7 +301,7 @@ export async function pushFilesToGitHub(options: {
       {
         method: 'PUT',
         body: JSON.stringify({
-          message: commitMessage || 'Primo commit da PatchStudio',
+          message: effectiveCommitMsg,
           content: encodedSeed,
           branch: targetBranch,
         }),
@@ -232,11 +315,16 @@ export async function pushFilesToGitHub(options: {
     baseTreeSha = commitData.tree.sha;
   }
 
-  onProgress?.(`Caricamento ${filesToPush.length} file su GitHub...`);
+  const totalFiles = filesToPush.length;
+  onProgress?.(`Caricamento ${totalFiles} file su GitHub...`);
   const treeItems: Array<{ path: string; mode: '100644'; type: 'blob'; sha: string }> = [];
+  let completedCount = 0;
   const BATCH_SIZE = 6;
-  for (let i = 0; i < filesToPush.length; i += BATCH_SIZE) {
+  for (let i = 0; i < totalFiles; i += BATCH_SIZE) {
     const batch = filesToPush.slice(i, i + BATCH_SIZE);
+    const batchLabel = batch.map((f) => f.path).join(', ');
+    onProgress?.(`Caricamento (${Math.min(i + batch.length, totalFiles)}/${totalFiles}): ${batchLabel}`);
+
     const batchResults = await Promise.all(
       batch.map(async (file) => {
         const contentBase64 = file.isBinary
@@ -251,6 +339,9 @@ export async function pushFilesToGitHub(options: {
           }),
         });
 
+        completedCount += 1;
+        onFileUploaded?.(file.path, completedCount, totalFiles);
+
         return {
           path: file.path,
           mode: '100644' as const,
@@ -260,9 +351,6 @@ export async function pushFilesToGitHub(options: {
       })
     );
     treeItems.push(...batchResults);
-    onProgress?.(
-      `Caricamento file ${Math.min(i + BATCH_SIZE, filesToPush.length)}/${filesToPush.length} su GitHub...`
-    );
   }
 
   onProgress?.('Creazione albero e commit...');
@@ -280,7 +368,7 @@ export async function pushFilesToGitHub(options: {
     {
       method: 'POST',
       body: JSON.stringify({
-        message: commitMessage.trim() || 'Aggiornamento da PatchStudio',
+        message: effectiveCommitMsg,
         tree: newTree.sha,
         parents: parentCommitSha ? [parentCommitSha] : [],
       }),
@@ -302,5 +390,7 @@ export async function pushFilesToGitHub(options: {
     commitUrl: newCommit.html_url,
     repoUrl,
     vercelImportUrl: `https://vercel.com/new/import?s=${encodeURIComponent(repoUrl)}`,
+    uploadedFiles: filesToPush.map((f) => f.path),
+    veidTimestamp,
   };
 }
