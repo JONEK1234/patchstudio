@@ -111,31 +111,34 @@ export async function generatePwaIcons(config: PWAConfig): Promise<GeneratedIcon
 
 export function buildManifestJson(config: PWAConfig): string {
   const shortName = (config.shortName || config.name || 'App').trim().slice(0, 12);
+  const startUrl = config.startUrl && config.startUrl !== './' ? config.startUrl : '/';
+  const scope = config.scope && config.scope !== './' ? config.scope : '/';
   const manifest = {
-    id: config.startUrl || './',
+    id: startUrl,
     name: config.name.trim() || 'La Mia App',
     short_name: shortName,
     description: config.description.trim() || 'Applicazione web installabile creata con PatchStudio.',
-    start_url: config.startUrl || './',
-    scope: config.scope || './',
+    start_url: startUrl,
+    scope,
     display: config.display || 'standalone',
     theme_color: config.themeColor || '#2563EB',
     background_color: config.backgroundColor || '#0F172A',
+    prefer_related_applications: false,
     icons: [
       {
-        src: './pwa-192x192.png',
+        src: '/pwa-192x192.png',
         sizes: '192x192',
         type: 'image/png',
         purpose: 'any',
       },
       {
-        src: './pwa-512x512.png',
+        src: '/pwa-512x512.png',
         sizes: '512x512',
         type: 'image/png',
         purpose: 'any',
       },
       {
-        src: './pwa-maskable-512x512.png',
+        src: '/pwa-maskable-512x512.png',
         sizes: '512x512',
         type: 'image/png',
         purpose: 'maskable',
@@ -147,52 +150,111 @@ export function buildManifestJson(config: PWAConfig): string {
 }
 
 export function buildServiceWorkerJs(projectFiles: ProjectFile[]): string {
-  const cacheAssets = ['./', './index.html', './manifest.json', './pwa-192x192.png', './pwa-512x512.png', './apple-touch-icon.png'];
+  const cacheAssets = [
+    '/',
+    '/index.html',
+    '/manifest.json',
+    '/pwa-192x192.png',
+    '/pwa-512x512.png',
+    '/pwa-maskable-512x512.png',
+    '/apple-touch-icon.png',
+  ];
   projectFiles.forEach((f) => {
     if (
       !f.isBinary &&
       (f.path.endsWith('.css') || f.path.endsWith('.js')) &&
       f.path !== 'sw.js'
     ) {
-      cacheAssets.push(`./${f.path}`);
+      cacheAssets.push(`/${f.path.replace(/^\/+/, '')}`);
     }
   });
   const uniqueAssets = Array.from(new Set(cacheAssets));
 
-  return `const CACHE_NAME = 'patchstudio-pwa-v1';
+  return `const CACHE_NAME = 'patchstudio-pwa-v2';
 const ASSETS = ${JSON.stringify(uniqueAssets, null, 2)};
 
+async function cleanResponse(res) {
+  if (!res || !res.redirected) return res;
+  try {
+    const body = await res.clone().arrayBuffer();
+    return new Response(body, {
+      status: res.status || 200,
+      statusText: res.statusText || 'OK',
+      headers: new Headers(res.headers),
+    });
+  } catch {
+    return res;
+  }
+}
+
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)).catch(() => {})
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+      await Promise.all(
+        ASSETS.map(async (url) => {
+          try {
+            const res = await fetch(new Request(url, { cache: 'reload', credentials: 'same-origin' }));
+            if (res && res.ok) {
+              const cleaned = await cleanResponse(res);
+              await cache.put(url, cleaned);
+            }
+          } catch {}
+        })
+      );
+      await self.skipWaiting();
+    })()
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)));
+      await self.clients.claim();
+    })()
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const req = event.request;
-  if (req.mode === 'navigate') {
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return;
+  }
+  if (url.origin !== self.location.origin) return;
+  if (req.mode === 'navigate' || url.pathname === '/manifest.json') {
     event.respondWith(
-      fetch(req).catch(() => caches.match('./index.html'))
+      fetch(req)
+        .then(async (res) => {
+          if (res && res.ok) {
+            const cleaned = await cleanResponse(res);
+            const cache = await caches.open(CACHE_NAME);
+            cache.put(req, cleaned.clone()).catch(() => {});
+            return cleaned;
+          }
+          return res;
+        })
+        .catch(async () => {
+          const cache = await caches.open(CACHE_NAME);
+          const hit = (await cache.match(req)) || (await cache.match('/')) || (await cache.match('/index.html'));
+          return hit ? cleanResponse(hit) : new Response('Offline', { status: 503 });
+        })
     );
     return;
   }
   event.respondWith(
     caches.match(req).then((cached) => {
-      return cached || fetch(req).then((res) => {
+      return cached || fetch(req).then(async (res) => {
         if (res && res.status === 200 && res.type === 'basic') {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          const cleaned = await cleanResponse(res);
+          const cache = await caches.open(CACHE_NAME);
+          cache.put(req, cleaned.clone()).catch(() => {});
+          return cleaned;
         }
         return res;
       });
@@ -211,22 +273,32 @@ export function injectPwaIntoIndexHtml(html: string, config: PWAConfig): string 
   next = next.replace(/\s*<!-- PATCHSTUDIO_PWA_SW_START -->[\s\S]*?<!-- PATCHSTUDIO_PWA_SW_END -->\s*/gi, '\n');
 
   const headBlock = `    <!-- PATCHSTUDIO_PWA_START -->
-    <link rel="manifest" href="./manifest.json" />
+    <link rel="manifest" href="/manifest.json" crossorigin="use-credentials" />
     <meta name="theme-color" content="${config.themeColor}" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="${shortName}" />
-    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-    <link rel="icon" type="image/png" href="./pwa-192x192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/pwa-512x512.png" />
     <!-- PATCHSTUDIO_PWA_END -->`;
 
   const swBlock = `    <!-- PATCHSTUDIO_PWA_SW_START -->
     <script>
-      if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-        window.addEventListener('load', function () {
-          navigator.serviceWorker.register('./sw.js').catch(function () {});
-        });
+      if (location.protocol.startsWith('http')) {
+        var registerPwaSw = function () {
+          try {
+            if ('serviceWorker' in navigator && navigator.serviceWorker) {
+              navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).catch(function () {});
+            }
+          } catch (e) {}
+        };
+        if (document.readyState === 'complete') {
+          registerPwaSw();
+        } else {
+          window.addEventListener('load', registerPwaSw, { once: true });
+        }
       }
     </script>
     <!-- PATCHSTUDIO_PWA_SW_END -->`;

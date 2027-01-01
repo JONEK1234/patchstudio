@@ -51,8 +51,19 @@ createRoot(document.getElementById('root')!).render(
   </AppErrorBoundary>
 );
 
-// Register offline-first Service Worker (safe on HTTPS & localhost; skips file://, data:, about:)
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+function getSafeServiceWorker(): ServiceWorkerContainer | null {
+  try {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+      return null;
+    }
+    return navigator.serviceWorker ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// Register offline-first Service Worker (safe on HTTPS & localhost; skips sandboxed iframes, file://, data:, about:)
+if (typeof window !== 'undefined') {
   const isLocalhost =
     window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
   const canRegisterSw =
@@ -60,21 +71,38 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
     (window.location.protocol === 'http:' && isLocalhost);
 
   if (canRegisterSw) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker
-        .register('/sw.js', { scope: '/' })
-        .then((reg) => {
-          reg.update().catch(() => {});
-        })
-        .catch(() => {
-          // Silently ignore in restricted preview sandboxes
-        });
+    const registerSw = () => {
+      const sw = getSafeServiceWorker();
+      if (!sw) return;
+
+      try {
+        sw.register('/sw.js', { scope: '/', updateViaCache: 'none' })
+          .then((reg) => {
+            reg.update().catch(() => {});
+            window.dispatchEvent(new CustomEvent('ps-sw-updated', { detail: { ok: true } }));
+          })
+          .catch(() => {
+            window.dispatchEvent(new CustomEvent('ps-sw-updated', { detail: { ok: false } }));
+          });
+      } catch {
+        window.dispatchEvent(new CustomEvent('ps-sw-updated', { detail: { ok: false } }));
+      }
 
       // Ask browser not to evict IndexedDB / offline caches on iOS & Android
-      if (navigator.storage && typeof navigator.storage.persist === 'function') {
-        navigator.storage.persist().catch(() => {});
+      try {
+        if (navigator.storage && typeof navigator.storage.persist === 'function') {
+          navigator.storage.persist().catch(() => {});
+        }
+      } catch {
+        // Ignore SecurityError in sandboxed contexts
       }
-    });
+    };
+
+    if (document.readyState === 'complete') {
+      registerSw();
+    } else {
+      window.addEventListener('load', registerSw, { once: true });
+    }
   }
 }
 

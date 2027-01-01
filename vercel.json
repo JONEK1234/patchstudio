@@ -1,5 +1,4 @@
 {
-  "cleanUrls": true,
   "functions": {
     "api/preview/bundle.ts": {
       "maxDuration": 30,
@@ -12,7 +11,7 @@
       "destination": "/api/$1"
     },
     {
-      "source": "/((?!api/|sw\\.js|manifest\\.json|icon\\.svg|apple-touch-icon\\.png|pwa-).*)",
+      "source": "/((?!api/|assets/|sw\\.js|manifest\\.json|manifest\\.webmanifest|icon\\.svg|apple-touch-icon\\.png|pwa-|favicon\\.ico|robots\\.txt|index\\.html|patchstudio-standalone\\.html).*)",
       "destination": "/index.html"
     }
   ],
@@ -20,6 +19,7 @@
     {
       "source": "/sw.js",
       "headers": [
+        { "key": "Content-Type", "value": "application/javascript; charset=utf-8" },
         { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" },
         { "key": "Service-Worker-Allowed", "value": "/" }
       ]
@@ -27,7 +27,15 @@
     {
       "source": "/manifest.json",
       "headers": [
-        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" }
+        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/(pwa-.*\\.png|apple-touch-icon\\.png)",
+      "headers": [
+        { "key": "Content-Type", "value": "image/png" },
+        { "key": "Cache-Control", "value": "public, max-age=86400" }
       ]
     }
   ]
