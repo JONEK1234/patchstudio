@@ -1,13 +1,13 @@
 VEid - PatchStudio GitHub Sync Marker
 =====================================
 Stato: AGGIORNATO ORA
-Codice VEid: 20270101230734
+Codice VEid: 20270101231459
 Repository: JONEK1234/patchstudio
 Branch: main
-Data/Ora (IT): 01/01/27, 23:07:34
-Data/Ora (ISO): 2027-01-01T22:07:34.144Z
+Data/Ora (IT): 01/01/27, 23:14:59
+Data/Ora (ISO): 2027-01-01T22:14:59.706Z
 Messaggio commit: Aggiornamento da PatchStudio
-Totale file caricati: 55
+Totale file caricati: 62
 
 File caricati in questo aggiornamento:
 - index.html
@@ -15,6 +15,13 @@ File caricati in questo aggiornamento:
 - api/preview/bundle.ts
 - metadata.json
 - package.json
+- public/apple-touch-icon.png
+- public/icon.svg
+- public/manifest.json
+- public/pwa-192x192.png
+- public/pwa-512x512.png
+- public/pwa-maskable-512x512.png
+- public/sw.js
 - server.ts
 - server/oauthHelpers.ts
 - server/previewBundler.ts

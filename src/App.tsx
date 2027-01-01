@@ -1048,6 +1048,7 @@ export default function App() {
     const fresh = createProjectFromTemplate('blank', 'Nuova App');
     setProjects([fresh]);
     setActiveProjectId(fresh.id);
+    scheduleSaveProjects([fresh], fresh.id, undefined, true);
     setSelectedFilePath('index.html');
     setConsoleLogs([]);
     setAttachedError('');
@@ -1164,6 +1165,7 @@ export default function App() {
     const existing = reuseExisting ? findMatchingProject(name, files) : undefined;
 
     if (existing) {
+      const maxHistory = sortedFiles.length > 30 ? 2 : 12;
       const previousSnapshot = existing.files.map((f) => ({ ...f }));
       const historyEntry: PatchHistoryEntry = {
         id: 'hist_studio_' + Date.now(),
@@ -1181,7 +1183,7 @@ export default function App() {
                 ...p,
                 files: sortedFiles,
                 updatedAt: Date.now(),
-                history: [...p.history.slice(-24), historyEntry],
+                history: [...p.history.slice(-maxHistory), historyEntry],
               }
             : p
         )

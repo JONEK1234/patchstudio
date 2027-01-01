@@ -99,6 +99,10 @@ export default defineConfig(() => {
         closeBundle(error?: Error): void {
           if (error) return;
           const distDir = path.resolve(__dirname, 'dist');
+          const unusedAiStudioDir = path.resolve(distDir, 'assets/aistudio');
+          if (fs.existsSync(unusedAiStudioDir)) {
+            fs.rmSync(unusedAiStudioDir, {recursive: true, force: true});
+          }
           const swPath = path.resolve(distDir, 'sw.js');
           if (!fs.existsSync(swPath)) return;
 

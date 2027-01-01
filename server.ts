@@ -95,18 +95,85 @@ function extractRawBase64(dataUrl: string): string {
 function buildVercelConfigJson(): string {
   return JSON.stringify(
     {
-      cleanUrls: true,
+      functions: {
+        'api/preview/bundle.ts': {
+          maxDuration: 30,
+          includeFiles: 'node_modules/{react,react-dom,scheduler,lucide-react,esbuild,@esbuild}/**',
+        },
+      },
+      rewrites: [
+        {
+          source: '/api/(.*)',
+          destination: '/api/$1',
+        },
+        {
+          source: '/(.*)',
+          destination: '/index.html',
+        },
+      ],
       headers: [
         {
           source: '/sw.js',
           headers: [
+            { key: 'Content-Type', value: 'application/javascript; charset=utf-8' },
             { key: 'Cache-Control', value: 'public, max-age=0, must-revalidate' },
             { key: 'Service-Worker-Allowed', value: '/' },
           ],
         },
         {
           source: '/manifest.json',
-          headers: [{ key: 'Content-Type', value: 'application/manifest+json; charset=utf-8' }],
+          headers: [
+            { key: 'Content-Type', value: 'application/manifest+json; charset=utf-8' },
+            { key: 'Cache-Control', value: 'public, max-age=0, must-revalidate' },
+          ],
+        },
+        {
+          source: '/manifest.webmanifest',
+          headers: [
+            { key: 'Content-Type', value: 'application/manifest+json; charset=utf-8' },
+            { key: 'Cache-Control', value: 'public, max-age=0, must-revalidate' },
+          ],
+        },
+        {
+          source: '/pwa-192x192.png',
+          headers: [
+            { key: 'Content-Type', value: 'image/png' },
+            { key: 'Cache-Control', value: 'public, max-age=86400' },
+          ],
+        },
+        {
+          source: '/pwa-512x512.png',
+          headers: [
+            { key: 'Content-Type', value: 'image/png' },
+            { key: 'Cache-Control', value: 'public, max-age=86400' },
+          ],
+        },
+        {
+          source: '/pwa-maskable-512x512.png',
+          headers: [
+            { key: 'Content-Type', value: 'image/png' },
+            { key: 'Cache-Control', value: 'public, max-age=86400' },
+          ],
+        },
+        {
+          source: '/apple-touch-icon.png',
+          headers: [
+            { key: 'Content-Type', value: 'image/png' },
+            { key: 'Cache-Control', value: 'public, max-age=86400' },
+          ],
+        },
+        {
+          source: '/icon.svg',
+          headers: [
+            { key: 'Content-Type', value: 'image/svg+xml' },
+            { key: 'Cache-Control', value: 'public, max-age=86400' },
+          ],
+        },
+        {
+          source: '/assets/(.*)',
+          headers: [
+            { key: 'Cache-Control', value: 'public, max-age=31536000, immutable' },
+          ],
         },
       ],
     },
@@ -611,7 +678,16 @@ const SELF_SOURCE_ROOT_FILES = new Set([
   '.env.example',
   'VERCEL_FIX_OK.md',
   'VEid',
+  'public/manifest.json',
+  'public/sw.js',
+  'public/icon.svg',
 ]);
+const SELF_SOURCE_BINARY_FILES: Array<{ path: string; mimeType: string }> = [
+  { path: 'public/pwa-192x192.png', mimeType: 'image/png' },
+  { path: 'public/pwa-512x512.png', mimeType: 'image/png' },
+  { path: 'public/pwa-maskable-512x512.png', mimeType: 'image/png' },
+  { path: 'public/apple-touch-icon.png', mimeType: 'image/png' },
+];
 const SELF_SOURCE_DIRS = ['src', 'server', 'api'];
 const SELF_SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|css|html|json|md|svg)$/i;
 const SELF_SOURCE_SKIP_DIRS = new Set([
@@ -624,11 +700,18 @@ const SELF_SOURCE_SKIP_DIRS = new Set([
   '.tempmediastorage',
 ]);
 const MAX_SELF_FILE_BYTES = 400 * 1024;
-const MAX_SELF_FILES = 150;
+const MAX_SELF_FILES = 220;
 
 app.get('/api/self/source', async (_req, res) => {
   const rootDir = path.resolve(process.cwd());
-  const collected: Array<{ path: string; content: string; sizeBytes: number; updatedAt: number }> = [];
+  const collected: Array<{
+    path: string;
+    content: string;
+    sizeBytes: number;
+    updatedAt: number;
+    isBinary?: boolean;
+    mimeType?: string;
+  }> = [];
 
   const tryReadFile = async (relPath: string) => {
     if (collected.length >= MAX_SELF_FILES) return;
@@ -647,6 +730,28 @@ app.get('/api/self/source', async (_req, res) => {
       });
     } catch {
       // skip unreadable or missing optional files
+    }
+  };
+
+  const tryReadBinaryFile = async (relPath: string, mimeType: string) => {
+    if (collected.length >= MAX_SELF_FILES) return;
+    const normalized = relPath.replace(/\\/g, '/');
+    const resolved = path.resolve(rootDir, normalized);
+    if (!resolved.startsWith(rootDir + path.sep)) return;
+    try {
+      const stat = await fs.stat(resolved);
+      if (!stat.isFile() || stat.size > MAX_SELF_FILE_BYTES) return;
+      const buffer = await fs.readFile(resolved);
+      collected.push({
+        path: normalized,
+        content: `data:${mimeType};base64,${buffer.toString('base64')}`,
+        isBinary: true,
+        mimeType,
+        sizeBytes: stat.size,
+        updatedAt: Math.floor(stat.mtimeMs),
+      });
+    } catch {
+      // skip unreadable or missing optional binary files
     }
   };
 
@@ -676,6 +781,9 @@ app.get('/api/self/source', async (_req, res) => {
   try {
     for (const rootFile of SELF_SOURCE_ROOT_FILES) {
       await tryReadFile(rootFile);
+    }
+    for (const binFile of SELF_SOURCE_BINARY_FILES) {
+      await tryReadBinaryFile(binFile.path, binFile.mimeType);
     }
     for (const dir of SELF_SOURCE_DIRS) {
       await walkDir(dir);
