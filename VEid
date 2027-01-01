@@ -1,12 +1,13 @@
 VEid - PatchStudio GitHub Sync Marker
 =====================================
 Stato: AGGIORNATO ORA
+Codice VEid: 20270101223133
 Repository: JONEK1234/patchstudio
 Branch: main
-Data/Ora (IT): 01/01/27, 22:19:53
-Data/Ora (ISO): 2027-01-01T21:19:53.624Z
+Data/Ora (IT): 01/01/27, 22:31:33
+Data/Ora (ISO): 2027-01-01T21:31:33.043Z
 Messaggio commit: Aggiornamento da PatchStudio
-Totale file caricati: 54
+Totale file caricati: 55
 
 File caricati in questo aggiornamento:
 - index.html
@@ -57,6 +58,7 @@ File caricati in questo aggiornamento:
 - src/utils/storage.ts
 - src/utils/templates.ts
 - src/utils/visualEditEngine.ts
+- src/vite-env.d.ts
 - tsconfig.json
 - VERCEL_FIX_OK.md
 - vercel.json

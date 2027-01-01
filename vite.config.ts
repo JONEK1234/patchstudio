@@ -4,8 +4,72 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+function formatVeidDigitsRome(date: Date): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Europe/Rome',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+    const hour = get('hour') === '24' ? '00' : get('hour');
+    return `${get('year')}${get('month')}${get('day')}${hour}${get('minute')}${get('second')}`;
+  } catch {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return [
+      date.getUTCFullYear(),
+      pad(date.getUTCMonth() + 1),
+      pad(date.getUTCDate()),
+      pad(date.getUTCHours()),
+      pad(date.getUTCMinutes()),
+      pad(date.getUTCSeconds()),
+    ].join('');
+  }
+}
+
+function resolveVeidStamp(): {code: string; iso: string} {
+  const veidPath = path.resolve(__dirname, 'VEid');
+  if (fs.existsSync(veidPath)) {
+    try {
+      const raw = fs.readFileSync(veidPath, 'utf8');
+      const isoMatch = raw.match(/(?:Data\/Ora \(ISO\)|Aggiornato il):\s*([^\r\n]+)/i);
+      const parsedIso = isoMatch ? isoMatch[1].trim() : '';
+      if (parsedIso) {
+        const parsedDate = new Date(parsedIso);
+        if (!Number.isNaN(parsedDate.getTime())) {
+          return {
+            code: formatVeidDigitsRome(parsedDate),
+            iso: parsedDate.toISOString(),
+          };
+        }
+      }
+      const codeMatch = raw.match(/Codice VEid:\s*(\d{8,14})/i);
+      if (codeMatch) {
+        return {
+          code: codeMatch[1],
+          iso: new Date().toISOString(),
+        };
+      }
+    } catch {
+      // fall through to current build timestamp
+    }
+  }
+  const now = new Date();
+  return {code: formatVeidDigitsRome(now), iso: now.toISOString()};
+}
+
 export default defineConfig(() => {
+  const veid = resolveVeidStamp();
   return {
+    define: {
+      __VEID_CODE__: JSON.stringify(veid.code),
+      __VEID_ISO__: JSON.stringify(veid.iso),
+    },
     plugins: [
       react(),
       tailwindcss(),

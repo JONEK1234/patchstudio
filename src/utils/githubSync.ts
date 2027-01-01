@@ -148,6 +148,35 @@ export interface PushResult {
   vercelImportUrl: string;
   uploadedFiles: string[];
   veidTimestamp: string;
+  veidCode: string;
+}
+
+export function formatVeidDigits(date: Date): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Europe/Rome',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+    const hour = get('hour') === '24' ? '00' : get('hour');
+    return `${get('year')}${get('month')}${get('day')}${hour}${get('minute')}${get('second')}`;
+  } catch {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return [
+      date.getFullYear(),
+      pad(date.getMonth() + 1),
+      pad(date.getDate()),
+      pad(date.getHours()),
+      pad(date.getMinutes()),
+      pad(date.getSeconds()),
+    ].join('');
+  }
 }
 
 export function buildVeidMarkerContent(options: {
@@ -160,9 +189,11 @@ export function buildVeidMarkerContent(options: {
 }): string {
   const now = options.timestamp ?? new Date();
   const iso = now.toISOString();
+  const veidCode = formatVeidDigits(now);
   let localIt = iso;
   try {
     localIt = now.toLocaleString('it-IT', {
+      timeZone: 'Europe/Rome',
       dateStyle: 'short',
       timeStyle: 'medium',
     });
@@ -179,6 +210,7 @@ export function buildVeidMarkerContent(options: {
     'VEid - PatchStudio GitHub Sync Marker',
     '=====================================',
     'Stato: AGGIORNATO ORA',
+    `Codice VEid: ${veidCode}`,
     `Repository: ${options.owner}/${options.repo}`,
     `Branch: ${options.branch}`,
     `Data/Ora (IT): ${localIt}`,
@@ -248,6 +280,7 @@ export async function pushFilesToGitHub(options: {
   // Always upsert a fresh VEid marker file proving this exact push happened now
   const nowDate = new Date();
   const veidTimestamp = nowDate.toISOString();
+  const veidCode = formatVeidDigits(nowDate);
   const veidContent = buildVeidMarkerContent({
     owner,
     repo,
@@ -392,5 +425,6 @@ export async function pushFilesToGitHub(options: {
     vercelImportUrl: `https://vercel.com/new/import?s=${encodeURIComponent(repoUrl)}`,
     uploadedFiles: filesToPush.map((f) => f.path),
     veidTimestamp,
+    veidCode,
   };
 }

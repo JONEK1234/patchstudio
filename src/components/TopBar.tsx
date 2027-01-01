@@ -39,11 +39,58 @@ export function TopBar({
       window.location.reload();
     }
   };
+  const veidCode = typeof __VEID_CODE__ !== 'undefined' ? __VEID_CODE__ : '';
+  const veidParts = (() => {
+    const iso = typeof __VEID_ISO__ !== 'undefined' ? __VEID_ISO__ : '';
+    if (iso) {
+      const d = new Date(iso);
+      if (!Number.isNaN(d.getTime())) {
+        try {
+          const parts = new Intl.DateTimeFormat('it-IT', {
+            timeZone: 'Europe/Rome',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false,
+          }).formatToParts(d);
+          const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+          const hh = get('hour') === '24' ? '00' : get('hour');
+          return {
+            date: `${get('day')}/${get('month')}/${get('year')}`,
+            time: `${hh}:${get('minute')}:${get('second')}`,
+          };
+        } catch {
+          const p = (n: number) => String(n).padStart(2, '0');
+          return {
+            date: `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`,
+            time: `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`,
+          };
+        }
+      }
+    }
+    const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?$/.exec(veidCode);
+    if (m) {
+      const [, yyyy, mm, dd, hh, min, ss] = m;
+      return {
+        date: `${dd}/${mm}/${yyyy}`,
+        time: ss ? `${hh}:${min}:${ss}` : `${hh}:${min}`,
+      };
+    }
+    return veidCode ? { date: veidCode, time: '' } : null;
+  })();
+
+  const veidTitle = veidParts
+    ? `VEid attivo — Data: ${veidParts.date}${veidParts.time ? ` · Ora: ${veidParts.time}` : ''} (doppio clic per ricaricare)`
+    : 'Doppio clic per ricaricare l’app (i progetti restano salvati)';
+
   return (
     <header className="min-h-14 shrink-0 flex items-center justify-between gap-2 sm:gap-4 px-3 sm:px-5 pt-[env(safe-area-inset-top)] bg-white dark:bg-[#11141A] border-b border-slate-200 dark:border-[#232833] overflow-hidden">
       {/* Zone 1: Brand + active project breadcrumb */}
       <div className="flex items-center gap-2 min-w-0 shrink">
-        <span
+        <div
           role="button"
           tabIndex={0}
           onDoubleClick={triggerReload}
@@ -52,11 +99,27 @@ export function TopBar({
               triggerReload();
             }
           }}
-          title="Doppio clic per ricaricare l’app (i progetti restano salvati)"
-          className="text-sm sm:text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 select-none cursor-pointer hover:opacity-80 transition-opacity"
+          title={veidTitle}
+          className="flex flex-col justify-center shrink-0 select-none cursor-pointer hover:opacity-80 transition-opacity leading-none"
         >
-          PatchStudio
-        </span>
+          <span className="text-sm sm:text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+            PatchStudio
+          </span>
+          {veidParts && (
+            <span className="mt-0.5 flex items-center gap-1 text-[8px] sm:text-[9px] font-mono tabular-nums tracking-tight whitespace-nowrap leading-none text-slate-400 dark:text-slate-500">
+              <span>veid</span>
+              <span className="text-slate-500 dark:text-slate-400">{veidParts.date}</span>
+              {veidParts.time && (
+                <>
+                  <span aria-hidden="true" className="opacity-60">·</span>
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">
+                    {veidParts.time}
+                  </span>
+                </>
+              )}
+            </span>
+          )}
+        </div>
         <span className="hidden sm:inline text-slate-300 dark:text-slate-600 select-none" aria-hidden="true">
           /
         </span>

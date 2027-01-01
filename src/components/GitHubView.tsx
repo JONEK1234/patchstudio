@@ -21,6 +21,7 @@ import { buildCf2ProjectIntegration } from '../utils/cf2Template';
 import {
   clearGitHubToken,
   createGitHubRepo,
+  formatVeidDigits,
   getGitHubRepo,
   listUserRepos,
   loadGitHubToken,
@@ -91,6 +92,7 @@ export function GitHubView({
     vercelImportUrl: string;
     uploadedFiles: string[];
     veidTimestamp: string;
+    veidCode: string;
   } | null>(null);
 
   const queuedFilesPreview = useMemo(() => {
@@ -561,6 +563,7 @@ export function GitHubView({
           vercelImportUrl?: string;
           uploadedFiles?: string[];
           veidTimestamp?: string;
+          veidCode?: string;
           error?: string;
         };
         if (!res.ok || !data.commitUrl || !data.repoUrl || !data.vercelImportUrl) {
@@ -572,6 +575,7 @@ export function GitHubView({
             ? data.uploadedFiles
             : queuedFilesPreview.items.map((item) => item.path);
         const confirmedVeidTs = data.veidTimestamp || new Date().toISOString();
+        const confirmedVeidCode = data.veidCode || formatVeidDigits(new Date(confirmedVeidTs));
 
         const nextCfg: GitHubConfig = {
           ...config,
@@ -591,6 +595,7 @@ export function GitHubView({
           vercelImportUrl: data.vercelImportUrl,
           uploadedFiles: confirmedFiles,
           veidTimestamp: confirmedVeidTs,
+          veidCode: confirmedVeidCode,
         });
       } else {
         let targetOwner = config.owner.trim() || user.login;
@@ -651,6 +656,7 @@ export function GitHubView({
           vercelImportUrl: result.vercelImportUrl,
           uploadedFiles: result.uploadedFiles,
           veidTimestamp: result.veidTimestamp,
+          veidCode: result.veidCode,
         });
       }
     } catch (err) {
@@ -1217,14 +1223,36 @@ export function GitHubView({
                     <span className="font-mono">VEid</span>)!
                   </span>
                 </p>
-                <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200">
-                  VEid:{' '}
+                <span className="text-[10px] font-mono font-semibold tabular-nums px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200">
                   {(() => {
-                    try {
-                      return new Date(successInfo.veidTimestamp).toLocaleTimeString('it-IT');
-                    } catch {
-                      return 'ora';
+                    const d = new Date(successInfo.veidTimestamp);
+                    if (!Number.isNaN(d.getTime())) {
+                      try {
+                        const parts = new Intl.DateTimeFormat('it-IT', {
+                          timeZone: 'Europe/Rome',
+                          year: 'numeric',
+                          month: '2-digit',
+                          day: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                          hour12: false,
+                        }).formatToParts(d);
+                        const get = (t: string) => parts.find((p) => p.type === t)?.value || '00';
+                        const hh = get('hour') === '24' ? '00' : get('hour');
+                        return `veid ${get('day')}/${get('month')}/${get('year')} · ${hh}:${get('minute')}:${get('second')}`;
+                      } catch {
+                        // fallback to raw code
+                      }
                     }
+                    const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?$/.exec(
+                      successInfo.veidCode
+                    );
+                    if (m) {
+                      const [, yyyy, mm, dd, hh, min, ss] = m;
+                      return `veid ${dd}/${mm}/${yyyy} · ${hh}:${min}${ss ? `:${ss}` : ''}`;
+                    }
+                    return `veid ${successInfo.veidCode}`;
                   })()}
                 </span>
               </div>

@@ -413,6 +413,21 @@ app.post('/api/github/push', async (req, res) => {
     }
 
     const nowDate = new Date();
+    const romeParts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Europe/Rome',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(nowDate);
+    const getRomePart = (type: string) =>
+      romeParts.find((p) => p.type === type)?.value || '00';
+    const romeHour = getRomePart('hour') === '24' ? '00' : getRomePart('hour');
+    const veidCode = `${getRomePart('year')}${getRomePart('month')}${getRomePart('day')}${romeHour}${getRomePart('minute')}${getRomePart('second')}`;
+    const veidReadable = `${getRomePart('day')}/${getRomePart('month')}/${getRomePart('year')} · ${romeHour}:${getRomePart('minute')}:${getRomePart('second')}`;
     const veidTimestamp = nowDate.toISOString();
     const filePathsWithoutVeid = sanitizedFiles
       .map((f) => f.path)
@@ -422,6 +437,8 @@ app.post('/api/github/push', async (req, res) => {
       'VEid - PatchStudio GitHub Sync Marker',
       '=====================================',
       `Stato: AGGIORNATO ORA`,
+      `Codice VEid: ${veidCode}`,
+      `Data e ora (IT): ${veidReadable}`,
       `Repository: ${targetOwner}/${repoName}`,
       `Branch: ${targetBranch}`,
       `Data/Ora (ISO): ${veidTimestamp}`,
@@ -543,6 +560,7 @@ app.post('/api/github/push', async (req, res) => {
       vercelImportUrl: `https://vercel.com/new/import?s=${encodeURIComponent(repoUrl)}`,
       uploadedFiles: sanitizedFiles.map((f) => f.path),
       veidTimestamp,
+      veidCode,
     });
   } catch (err) {
     console.error('GitHub push error:', err);
