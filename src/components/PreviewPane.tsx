@@ -283,17 +283,13 @@ export function PreviewPane({
       visualEditDirtyRef.current = false;
       setEditMode(true);
     } else {
-      // Flush any still-focused text/input edit inside the iframe before clearing frozenSrcDoc
-      sendEditModeToIframe(false);
-      window.setTimeout(() => {
-        const wasDirty = visualEditDirtyRef.current;
-        visualEditDirtyRef.current = false;
-        setEditMode(false);
-        setFrozenSrcDoc(null);
-        if (isReactVite && wasDirty) {
-          setBundleSyncTick((t) => t + 1);
-        }
-      }, 60);
+      const wasDirty = visualEditDirtyRef.current;
+      visualEditDirtyRef.current = false;
+      setEditMode(false);
+      setFrozenSrcDoc(null);
+      if (isReactVite && wasDirty) {
+        setBundleSyncTick((t) => t + 1);
+      }
     }
   };
 
@@ -303,14 +299,9 @@ export function PreviewPane({
         source?: string;
         level?: 'log' | 'warn' | 'error';
         message?: string;
-        kind?: 'ready' | 'text' | 'input-value' | 'image-click';
+        kind?: 'ready' | 'text' | 'image-click';
         oldText?: string;
         newText?: string;
-        isInputField?: boolean;
-        inputName?: string;
-        inputPlaceholder?: string;
-        inputType?: string;
-        inputAttrValue?: string;
         tagName?: string;
         id?: string;
         className?: string;
@@ -331,21 +322,12 @@ export function PreviewPane({
           sendEditModeToIframe(editModeRef.current);
           return;
         }
-        if (
-          (data.kind === 'text' || data.kind === 'input-value') &&
-          typeof data.oldText === 'string' &&
-          typeof data.newText === 'string'
-        ) {
+        if (data.kind === 'text' && typeof data.oldText === 'string' && typeof data.newText === 'string') {
           visualEditDirtyRef.current = true;
           setEditCount((c) => c + 1);
           onVisualTextEdit?.({
             oldText: data.oldText,
             newText: data.newText,
-            isInputField: data.kind === 'input-value' || Boolean(data.isInputField),
-            inputName: data.inputName,
-            inputPlaceholder: data.inputPlaceholder,
-            inputType: data.inputType,
-            inputAttrValue: data.inputAttrValue,
             tagName: data.tagName,
             id: data.id,
             className: data.className,

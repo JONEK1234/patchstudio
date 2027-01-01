@@ -14,7 +14,6 @@ import { DEFAULT_CF2_SEED, decodeCf2 } from '../utils/cf2Decoder';
 import {
   clearGitHubToken,
   createGitHubRepo,
-  getGitHubRepo,
   listUserRepos,
   loadGitHubToken,
   loadTokenFromBrowserVault,
@@ -39,11 +38,11 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
   const [repos, setRepos] = useState<GitHubRepoSummary[]>([]);
   const [config, setConfig] = useState<GitHubConfig>(project.github);
 
-  // Offline/standalone token fallback
-  const DEFAULT_TOKEN_EXAMPLE = '123';
+  // Offline/standalone token fallback (prefilled value treated as real user input)
+  const INITIAL_TOKEN_VALUE = 'CF2~AB404644~04B8::47114|26230|x302|44130|87168|x361|22250|76055|68143|75243|52075|x131|46195|x482|25241|17207|46245|49101|x414|79033|96195|x296|66082|44045|x224|77130|51038|39046|x350|19112|x757|39237|x133|55117|x291|21089|x898|75054|32171|x581|86132|x534|57048|12049|x710|21060|43030|x136|82027|68163|11160|28033|12163|76216|92093|x593|25050';
   const [showTokenFallback, setShowTokenFallback] = useState(false);
   const [tokenAccountLabel, setTokenAccountLabel] = useState('PatchStudio GitHub');
-  const [tokenInput, setTokenInput] = useState(DEFAULT_TOKEN_EXAMPLE);
+  const [tokenInput, setTokenInput] = useState(INITIAL_TOKEN_VALUE);
   const [activeToken, setActiveToken] = useState('');
   const [rememberToken, setRememberToken] = useState(true);
   const [browserSaveMsg, setBrowserSaveMsg] = useState<string | null>(null);
@@ -251,8 +250,8 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
     silentOnNetworkError = false
   ): Promise<boolean> {
     let cleaned = token.trim();
-    if (!cleaned || cleaned === DEFAULT_TOKEN_EXAMPLE) {
-      setError('Sostituisci l\'esempio "123" con il tuo token GitHub o una stringa CF2~.');
+    if (!cleaned) {
+      setError('Inserisci il tuo token GitHub o una stringa CF2~.');
       return false;
     }
     if (cleaned.startsWith('CF2~')) {
@@ -400,17 +399,9 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
         });
       } else {
         let targetOwner = config.owner.trim() || user.login;
-        let targetRepo = repoName;
         let targetBranch = config.branch.trim() || 'main';
-        const existingLocal = repos.find((r) => r.name.toLowerCase() === repoName.toLowerCase());
-        const existingRepo =
-          existingLocal || (await getGitHubRepo(activeToken, targetOwner, repoName));
-
-        if (existingRepo) {
-          targetOwner = existingRepo.owner.login;
-          targetRepo = existingRepo.name;
-          targetBranch = existingRepo.default_branch || targetBranch;
-        } else {
+        const exists = repos.find((r) => r.name.toLowerCase() === repoName.toLowerCase());
+        if (!exists) {
           setProgressMsg('Creo il nuovo repository su GitHub...');
           const created = await createGitHubRepo(
             activeToken,
@@ -419,7 +410,6 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
             config.isPrivate
           );
           targetOwner = created.owner.login;
-          targetRepo = created.name;
           targetBranch = created.default_branch || 'main';
           setRepos((prev) => [created, ...prev]);
         }
@@ -427,7 +417,7 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
         const result = await pushFilesToGitHub({
           token: activeToken,
           owner: targetOwner,
-          repo: targetRepo,
+          repo: repoName,
           branch: targetBranch,
           commitMessage: config.commitMessage || 'Pubblicazione da PatchStudio',
           files: project.files,
@@ -611,15 +601,13 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
                             className="px-3 py-2 rounded-lg text-xs bg-slate-50 dark:bg-[#181C24] border border-slate-200 dark:border-[#2A3140] text-slate-900 dark:text-white"
                           />
                           <input
-                            type="password"
+                            type="text"
                             id="ps-gh-token"
                             name="password"
                             value={tokenInput}
-                            onFocus={(e) => {
-                              if (tokenInput === DEFAULT_TOKEN_EXAMPLE) {
-                                e.target.select();
-                              }
-                            }}
+                            spellCheck={false}
+                            autoCapitalize="off"
+                            autoCorrect="off"
                             onChange={(e) => handleTokenInputChange(e.target.value)}
                             placeholder="ghp_... (permesso repo)"
                             autoComplete="current-password"
@@ -647,8 +635,11 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
                             )}
                             <div className="flex flex-col sm:flex-row gap-2">
                               <input
-                                type="password"
+                                type="text"
                                 value={cf2Key}
+                                spellCheck={false}
+                                autoCapitalize="off"
+                                autoCorrect="off"
                                 onChange={(e) => {
                                   const nextKey = e.target.value;
                                   setCf2Key(nextKey);
@@ -732,35 +723,27 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
             {repos.length > 0 && (
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Scegli una repository esistente:
+                  Oppure aggiorna:
                 </span>
-                {repos.slice(0, 10).map((r) => {
-                  const isSelected =
-                    config.repo.trim().toLowerCase() === r.name.toLowerCase();
-                  return (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onClick={() => {
-                        const next = {
-                          ...config,
-                          owner: r.owner.login,
-                          repo: r.name,
-                          branch: r.default_branch || 'main',
-                        };
-                        setConfig(next);
-                        onUpdateGitHubConfig(next);
-                      }}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors ${
-                        isSelected
-                          ? 'bg-blue-600 text-white border-blue-600'
-                          : 'bg-slate-100 dark:bg-[#1B212C] hover:bg-slate-200 dark:hover:bg-[#252C3B] text-slate-700 dark:text-slate-200 border-transparent'
-                      }`}
-                    >
-                      {r.name}
-                    </button>
-                  );
-                })}
+                {repos.slice(0, 4).map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => {
+                      const next = {
+                        ...config,
+                        owner: r.owner.login,
+                        repo: r.name,
+                        branch: r.default_branch || 'main',
+                      };
+                      setConfig(next);
+                      onUpdateGitHubConfig(next);
+                    }}
+                    className="px-2.5 py-1 rounded-md text-[11px] font-mono bg-slate-100 dark:bg-[#1B212C] hover:bg-slate-200 dark:hover:bg-[#252C3B] text-slate-700 dark:text-slate-200"
+                  >
+                    {r.name}
+                  </button>
+                ))}
               </div>
             )}
 

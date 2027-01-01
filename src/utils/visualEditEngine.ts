@@ -9,11 +9,6 @@ export interface VisualTextEditPayload {
   className?: string;
   occurrenceIndex?: number;
   parentTextSnippet?: string;
-  isInputField?: boolean;
-  inputName?: string;
-  inputPlaceholder?: string;
-  inputType?: string;
-  inputAttrValue?: string;
 }
 
 export interface VisualImageEditPayload {
@@ -32,7 +27,7 @@ export interface VisualEditResult {
   ok: boolean;
   nextFiles: ProjectFile[];
   changedPaths: string[];
-  matchType: 'exact-tag' | 'entity-tag' | 'input-attr' | 'string-literal' | 'raw-unique' | 'asset-overwrite' | 'asset-replace' | 'none';
+  matchType: 'exact-tag' | 'entity-tag' | 'string-literal' | 'raw-unique' | 'asset-overwrite' | 'asset-replace' | 'none';
   assetPath?: string;
   message: string;
 }
@@ -178,7 +173,7 @@ interface TextCandidate {
   start: number;
   end: number;
   fileIndex: number;
-  matchType: 'exact-tag' | 'entity-tag' | 'input-attr' | 'string-literal' | 'raw-unique';
+  matchType: 'exact-tag' | 'entity-tag' | 'string-literal' | 'raw-unique';
   score: number;
   replacement: string;
 }
@@ -358,302 +353,8 @@ function findStringLiteralCandidates(
   return candidates;
 }
 
-function escapeHtmlAttr(text: string, quote = '"'): string {
-  const base = text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-  return quote === "'"
-    ? base.replace(/'/g, '&#39;')
-    : base.replace(/"/g, '&quot;');
-}
-
-function escapeRegExp(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function extractAttrValue(attrs: string, attrName: string): { quote: string; value: string; matchStart: number; matchEnd: number; valStart: number; valEnd: number; isJsxExpr: boolean } | null {
-  const re = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|\\{\\s*(["'\`])((?:\\\\.|(?!\\3)[^\\\\\\r\\n])*)\\3\\s*\\})`, 'i');
-  const m = re.exec(attrs);
-  if (!m) return null;
-  if (m[1] !== undefined) {
-    const valOffset = m[0].indexOf('"') + 1;
-    return {
-      quote: '"',
-      value: m[1],
-      matchStart: m.index,
-      matchEnd: m.index + m[0].length,
-      valStart: m.index + valOffset,
-      valEnd: m.index + valOffset + m[1].length,
-      isJsxExpr: false,
-    };
-  }
-  if (m[2] !== undefined) {
-    const valOffset = m[0].indexOf("'") + 1;
-    return {
-      quote: "'",
-      value: m[2],
-      matchStart: m.index,
-      matchEnd: m.index + m[0].length,
-      valStart: m.index + valOffset,
-      valEnd: m.index + valOffset + m[2].length,
-      isJsxExpr: false,
-    };
-  }
-  if (m[4] !== undefined) {
-    const q = m[3];
-    const braceIdx = m[0].indexOf('{');
-    const qIdx = m[0].indexOf(q, braceIdx + 1) + 1;
-    return {
-      quote: q,
-      value: m[4],
-      matchStart: m.index,
-      matchEnd: m.index + m[0].length,
-      valStart: m.index + qIdx,
-      valEnd: m.index + qIdx + m[4].length,
-      isJsxExpr: true,
-    };
-  }
-  return null;
-}
-
-function findReactInitializerReplacement(
-  content: string,
-  stateVarName: string,
-  oldText: string,
-  newText: string
-): { start: number; end: number; replacement: string; score: number } | null {
-  const escapedVar = escapeRegExp(stateVarName);
-  // Match: const [varName, set...] = useState('oldText') or useState(CONST_NAME)
-  const useStateLiteralRe = new RegExp(
-    `\\bconst\\s*\\[\\s*${escapedVar}\\s*,[^\\]]*\\]\\s*=\\s*useState(?:<[^>]+>)?\\(\\s*(["'\`])((?:\\\\.|(?!\\1)[^\\\\\\r\\n])*)\\1\\s*\\)`
-  );
-  const litMatch = useStateLiteralRe.exec(content);
-  if (litMatch) {
-    const q = litMatch[1];
-    const inner = litMatch[2];
-    if (!oldText || inner === oldText || normalizeWs(inner) === normalizeWs(oldText)) {
-      const qPos = litMatch[0].indexOf(q) + 1;
-      return {
-        start: litMatch.index + qPos,
-        end: litMatch.index + qPos + inner.length,
-        replacement: escapeStringForQuote(newText, q),
-        score: 42,
-      };
-    }
-  }
-
-  // Match: const [varName, set...] = useState(CONST_NAME) -> const CONST_NAME = 'oldText'
-  const useStateIdentRe = new RegExp(
-    `\\bconst\\s*\\[\\s*${escapedVar}\\s*,[^\\]]*\\]\\s*=\\s*useState(?:<[^>]+>)?\\(\\s*([A-Za-z_$][\\w$]*)\\s*\\)`
-  );
-  const idMatch = useStateIdentRe.exec(content);
-  if (idMatch) {
-    const constName = idMatch[1];
-    const constRe = new RegExp(
-      `\\b(?:const|let|var)\\s+${escapeRegExp(constName)}\\s*(?::[^=]+)?=\\s*(["'\`])((?:\\\\.|(?!\\1)[^\\\\\\r\\n])*)\\1`
-    );
-    const cm = constRe.exec(content);
-    if (cm) {
-      const q = cm[1];
-      const inner = cm[2];
-      if (!oldText || inner === oldText || normalizeWs(inner) === normalizeWs(oldText)) {
-        const qPos = cm[0].indexOf(q) + 1;
-        return {
-          start: cm.index + qPos,
-          end: cm.index + qPos + inner.length,
-          replacement: escapeStringForQuote(newText, q),
-          score: 40,
-        };
-      }
-    }
-  }
-
-  return null;
-}
-
-function findInputFieldCandidates(
-  file: ProjectFile,
-  fileIndex: number,
-  payload: VisualTextEditPayload
-): TextCandidate[] {
-  if (!/\.(html|htm|tsx|jsx|vue|svelte)$/i.test(file.path)) return [];
-  const isJsx = /\.(tsx|jsx)$/i.test(file.path);
-  const content = file.content;
-  const targetTag = (payload.tagName || 'input').toLowerCase();
-  const candidates: TextCandidate[] = [];
-
-  if (targetTag === 'textarea') {
-    const re = /<textarea\b([^>]*)>([\s\S]*?)<\/textarea>/gi;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(content)) !== null) {
-      const attrs = m[1];
-      const inner = m[2];
-      let score = 10;
-      if (payload.id) {
-        const idAttr = extractAttrValue(attrs, 'id');
-        if (idAttr && idAttr.value === payload.id) score += 32;
-      }
-      if (payload.inputName) {
-        const nameAttr = extractAttrValue(attrs, 'name');
-        if (nameAttr && nameAttr.value === payload.inputName) score += 26;
-      }
-      if (payload.inputPlaceholder) {
-        const phAttr = extractAttrValue(attrs, 'placeholder');
-        if (phAttr && decodeHtmlEntities(phAttr.value) === payload.inputPlaceholder) score += 14;
-      }
-      if (payload.className) {
-        const classes = payload.className.split(/\s+/).filter((c) => c.length >= 3 && !c.startsWith('ps-')).slice(0, 4);
-        for (const c of classes) if (attrs.includes(c)) score += 3;
-      }
-
-      const reactVal = isJsx ? /\b(?:value|defaultValue)\s*=\s*\{\s*([A-Za-z_$][\w$]*)\s*\}/.exec(attrs) : null;
-      if (reactVal) {
-        const initHit = findReactInitializerReplacement(content, reactVal[1], payload.oldText, payload.newText);
-        if (initHit) {
-          candidates.push({
-            start: initHit.start,
-            end: initHit.end,
-            fileIndex,
-            matchType: 'input-attr',
-            score: score + initHit.score,
-            replacement: initHit.replacement,
-          });
-          continue;
-        }
-      }
-
-      const attrVal = extractAttrValue(attrs, 'value') || extractAttrValue(attrs, 'defaultValue');
-      if (attrVal) {
-        if (payload.oldText && decodeHtmlEntities(attrVal.value) === payload.oldText) score += 18;
-        const attrStart = m.index + '<textarea'.length + attrVal.valStart;
-        const attrEnd = m.index + '<textarea'.length + attrVal.valEnd;
-        const repl = attrVal.isJsxExpr
-          ? escapeStringForQuote(payload.newText, attrVal.quote)
-          : escapeHtmlAttr(payload.newText, attrVal.quote);
-        candidates.push({
-          start: attrStart,
-          end: attrEnd,
-          fileIndex,
-          matchType: 'input-attr',
-          score: score + 6,
-          replacement: repl,
-        });
-        continue;
-      }
-
-      if (payload.oldText && normalizeWs(decodeHtmlEntities(inner)) === normalizeWs(payload.oldText)) {
-        score += 18;
-      }
-      const openEnd = m.index + m[0].indexOf('>') + 1;
-      const closeStart = openEnd + inner.length;
-      const repl = isJsx ? escapeJsxText(payload.newText) : escapeHtmlText(payload.newText);
-      candidates.push({
-        start: openEnd,
-        end: closeStart,
-        fileIndex,
-        matchType: 'input-attr',
-        score,
-        replacement: repl,
-      });
-    }
-    return candidates;
-  }
-
-  // <input ...>
-  const inputRe = /<input\b([^>]*?)(\/?)>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = inputRe.exec(content)) !== null) {
-    const attrs = m[1];
-    const selfClose = m[2];
-    const typeAttr = extractAttrValue(attrs, 'type');
-    const typeLower = (typeAttr?.value || 'text').toLowerCase();
-    if (/^(button|submit|reset|checkbox|radio|file|hidden|image|range|color)$/.test(typeLower)) {
-      continue;
-    }
-
-    let score = 8;
-    if (payload.id) {
-      const idAttr = extractAttrValue(attrs, 'id');
-      if (idAttr && idAttr.value === payload.id) score += 32;
-    }
-    if (payload.inputName) {
-      const nameAttr = extractAttrValue(attrs, 'name');
-      if (nameAttr && nameAttr.value === payload.inputName) score += 26;
-    }
-    if (payload.inputPlaceholder) {
-      const phAttr = extractAttrValue(attrs, 'placeholder');
-      if (phAttr && decodeHtmlEntities(phAttr.value) === payload.inputPlaceholder) score += 14;
-    }
-    if (payload.inputType && typeLower === payload.inputType.toLowerCase()) {
-      score += 6;
-    }
-    if (payload.className) {
-      const classes = payload.className.split(/\s+/).filter((c) => c.length >= 3 && !c.startsWith('ps-')).slice(0, 4);
-      for (const c of classes) if (attrs.includes(c)) score += 3;
-    }
-
-    const attrsOffset = m.index + '<input'.length;
-
-    // 1. Check React controlled value={stateVar} / defaultValue={stateVar}
-    const reactVal = isJsx ? /\b(?:value|defaultValue)\s*=\s*\{\s*([A-Za-z_$][\w$]*)\s*\}/.exec(attrs) : null;
-    if (reactVal) {
-      const initHit = findReactInitializerReplacement(content, reactVal[1], payload.oldText, payload.newText);
-      if (initHit) {
-        candidates.push({
-          start: initHit.start,
-          end: initHit.end,
-          fileIndex,
-          matchType: 'input-attr',
-          score: score + initHit.score,
-          replacement: initHit.replacement,
-        });
-        continue;
-      }
-    }
-
-    // 2. Existing static value / defaultValue attribute
-    const valAttr = extractAttrValue(attrs, 'value') || extractAttrValue(attrs, 'defaultValue');
-    if (valAttr) {
-      const valDecoded = decodeHtmlEntities(valAttr.value);
-      if (payload.oldText && valDecoded === payload.oldText) score += 22;
-      else if (payload.inputAttrValue && valDecoded === payload.inputAttrValue) score += 18;
-      const repl = valAttr.isJsxExpr
-        ? escapeStringForQuote(payload.newText, valAttr.quote)
-        : escapeHtmlAttr(payload.newText, valAttr.quote);
-      candidates.push({
-        start: attrsOffset + valAttr.valStart,
-        end: attrsOffset + valAttr.valEnd,
-        fileIndex,
-        matchType: 'input-attr',
-        score: score + 8,
-        replacement: repl,
-      });
-      continue;
-    }
-
-    // 3. No value attribute at all: insert value="..." or defaultValue="..." right before > / />
-    if (payload.id || payload.inputName || payload.inputPlaceholder || score >= 14) {
-      const attrName = isJsx ? 'defaultValue' : 'value';
-      const escaped = escapeHtmlAttr(payload.newText, '"');
-      const insertPos = m.index + m[0].length - selfClose.length - 1;
-      const needsLeadingSpace = attrs.length > 0 && !/\s$/.test(attrs);
-      candidates.push({
-        start: insertPos,
-        end: insertPos,
-        fileIndex,
-        matchType: 'input-attr',
-        score,
-        replacement: `${needsLeadingSpace ? ' ' : ''}${attrName}="${escaped}"`,
-      });
-    }
-  }
-
-  return candidates;
-}
-
 /**
- * Applies a direct inline text or input-field edit from the live preview back into the real project source files.
+ * Applies a direct inline text edit from the live preview back into the real project source files.
  */
 export function applyVisualTextEdit(
   files: ProjectFile[],
@@ -664,13 +365,7 @@ export function applyVisualTextEdit(
   const newText = payload.newText.replace(/\r/g, '');
   const newNorm = normalizeWs(newText);
 
-  const isInput = Boolean(
-    payload.isInputField ||
-      payload.tagName?.toLowerCase() === 'input' ||
-      payload.tagName?.toLowerCase() === 'textarea'
-  );
-
-  if (isInput ? payload.newText === payload.oldText : !targetNorm || targetNorm === newNorm) {
+  if (!targetNorm || targetNorm === newNorm) {
     return {
       ok: false,
       nextFiles: files,
@@ -689,43 +384,6 @@ export function applyVisualTextEdit(
       if (pa !== pb) return pa - pb;
       return a.f.path.localeCompare(b.f.path);
     });
-
-  // 0) Input / textarea edits: update value/defaultValue attribute, textarea content, or React useState/const initializer
-  if (isInput) {
-    const allInputHits: TextCandidate[] = [];
-    for (const { f, idx } of editableIndices) {
-      const hits = findInputFieldCandidates(f, idx, payload);
-      allInputHits.push(...hits);
-    }
-    if (allInputHits.length > 0) {
-      const maxScore = Math.max(...allInputHits.map((c) => c.score));
-      const best = allInputHits.filter((c) => c.score === maxScore);
-      const occ = Math.max(0, Math.min(best.length - 1, payload.occurrenceIndex ?? 0));
-      const chosen = best[occ];
-      const f = files[chosen.fileIndex];
-      const updatedContent =
-        f.content.slice(0, chosen.start) +
-        chosen.replacement +
-        f.content.slice(chosen.end);
-      const nextFiles = files.map((item, i) =>
-        i === chosen.fileIndex
-          ? {
-              ...item,
-              content: updatedContent,
-              sizeBytes: new TextEncoder().encode(updatedContent).length,
-              updatedAt: Date.now(),
-            }
-          : item
-      );
-      return {
-        ok: true,
-        nextFiles,
-        changedPaths: [f.path],
-        matchType: 'input-attr',
-        message: `Valore del campo aggiornato in ${f.path}`,
-      };
-    }
-  }
 
   // 1) Try HTML/JSX tag text matches first across prioritized files
   for (const { f, idx } of editableIndices) {
@@ -1153,9 +811,6 @@ export function buildVisualEditorScript(): string {
   var activeTextEl = null;
   var activeTextOld = '';
   var activeTextMeta = null;
-  var activeInputEl = null;
-  var activeInputOld = '';
-  var activeInputMeta = null;
   var hoveredEl = null;
   var pendingImages = new Map();
   var reqCounter = 0;
@@ -1168,24 +823,9 @@ export function buildVisualEditorScript(): string {
     HR: 1, BR: 1, IMG: 1
   };
 
-  var NON_EDITABLE_INPUT_TYPES = {
-    button: 1, submit: 1, reset: 1, checkbox: 1, radio: 1, file: 1,
-    hidden: 1, image: 1, range: 1, color: 1
-  };
-
   var MULTILINE_TAGS = {
     P: 1, LI: 1, BLOCKQUOTE: 1, PRE: 1, FIGCAPTION: 1, DD: 1, TD: 1, TH: 1, DIV: 1
   };
-
-  function isEditableInputEl(el){
-    if (!el || el.nodeType !== 1) return false;
-    if (el.tagName === 'TEXTAREA') return true;
-    if (el.tagName === 'INPUT') {
-      var t = String(el.getAttribute('type') || 'text').toLowerCase();
-      return !NON_EDITABLE_INPUT_TYPES[t];
-    }
-    return false;
-  }
 
   var styleEl = document.createElement('style');
   styleEl.setAttribute('data-ps-visual-editor-style', '1');
@@ -1258,17 +898,20 @@ export function buildVisualEditorScript(): string {
   function isEditableTextEl(el){
     if (!el || el.nodeType !== 1) return false;
     if (NON_TEXT_TAGS[el.tagName]) return false;
+    // Prefer leaf elements or elements with meaningful direct text nodes
     var directText = '';
     for (var i = 0; i < el.childNodes.length; i++) {
       var n = el.childNodes[i];
       if (n.nodeType === 3) directText += n.textContent || '';
     }
     if (normalizeWs(directText).length > 0) {
+      // Avoid grabbing huge container divs that wrap many child blocks
       var hasBlockChild = el.querySelector && el.querySelector('div,section,article,main,header,footer,ul,ol,table,form');
       if (!hasBlockChild || el.childElementCount <= 2) {
         return true;
       }
     }
+    // Also allow empty-ish inline formatting tags only if they have short total text and no child elements
     if (el.childElementCount === 0 && normalizeWs(el.textContent).length > 0) {
       return true;
     }
@@ -1279,9 +922,6 @@ export function buildVisualEditorScript(): string {
     var el = rawTarget && rawTarget.nodeType === 1 ? rawTarget : (rawTarget && rawTarget.parentElement);
     if (!el || el === document.documentElement || el === document.body) return null;
 
-    if (isEditableInputEl(el)) {
-      return { kind: 'input', el: el, isBackground: false, bgUrl: '' };
-    }
     if (el.tagName === 'IMG') {
       return { kind: 'image', el: el, isBackground: false, bgUrl: '' };
     }
@@ -1290,12 +930,10 @@ export function buildVisualEditorScript(): string {
       if (innerImg) return { kind: 'image', el: innerImg, isBackground: false, bgUrl: '' };
     }
 
+    // Check if user clicked inside a text element
     var cur = el;
     var depth = 0;
     while (cur && cur !== document.body && cur !== document.documentElement && depth < 4) {
-      if (isEditableInputEl(cur)) {
-        return { kind: 'input', el: cur, isBackground: false, bgUrl: '' };
-      }
       if (cur.tagName === 'IMG') {
         return { kind: 'image', el: cur, isBackground: false, bgUrl: '' };
       }
@@ -1306,6 +944,7 @@ export function buildVisualEditorScript(): string {
       depth++;
     }
 
+    // Otherwise check CSS background-image on element or immediate ancestor
     var bgHit = findBackgroundImageEl(el);
     if (bgHit) {
       return { kind: 'image', el: bgHit.el, isBackground: true, bgUrl: bgHit.bgUrl };
@@ -1330,83 +969,6 @@ export function buildVisualEditorScript(): string {
       if (normalizeWs(cand.textContent) === norm) idx++;
     }
     return 0;
-  }
-
-  function computeInputOccurrenceIndex(el){
-    var all = document.querySelectorAll(el.tagName);
-    var idx = 0;
-    for (var i = 0; i < all.length; i++) {
-      var cand = all[i];
-      if (cand === el) return idx;
-      if (isEditableInputEl(cand) && (cand.getAttribute('name') || '') === (el.getAttribute('name') || '') && (cand.id || '') === (el.id || '')) {
-        idx++;
-      }
-    }
-    return 0;
-  }
-
-  function commitActiveInput(cancel){
-    if (!activeInputEl) return;
-    var el = activeInputEl;
-    var oldVal = activeInputOld;
-    var meta = activeInputMeta;
-    activeInputEl = null;
-    activeInputOld = '';
-    activeInputMeta = null;
-
-    el.removeAttribute('data-ps-editing');
-    var newVal = el.value !== undefined ? String(el.value) : '';
-    if (cancel) {
-      el.value = oldVal;
-      return;
-    }
-    if (newVal !== oldVal) {
-      try {
-        el.defaultValue = newVal;
-        if (el.tagName === 'INPUT') {
-          el.setAttribute('value', newVal);
-        } else if (el.tagName === 'TEXTAREA') {
-          el.textContent = newVal;
-        }
-      } catch (e) {}
-      try {
-        parent.postMessage({
-          source: 'patchstudio-visual-edit',
-          kind: 'input-value',
-          isInputField: true,
-          oldText: oldVal,
-          newText: newVal,
-          inputAttrValue: meta ? meta.attrValue : '',
-          tagName: meta ? meta.tagName : el.tagName.toLowerCase(),
-          id: meta ? meta.id : '',
-          inputName: meta ? meta.name : '',
-          inputPlaceholder: meta ? meta.placeholder : '',
-          inputType: meta ? meta.inputType : '',
-          className: meta ? meta.className : '',
-          occurrenceIndex: meta ? meta.occurrenceIndex : 0
-        }, '*');
-      } catch (e) {}
-    }
-  }
-
-  function startInputEdit(el){
-    if (activeInputEl === el) return;
-    if (activeTextEl) commitActiveText(false);
-    if (activeInputEl) commitActiveInput(false);
-
-    activeInputEl = el;
-    activeInputOld = el.value !== undefined ? String(el.value) : '';
-    activeInputMeta = {
-      tagName: el.tagName.toLowerCase(),
-      id: el.id || '',
-      name: el.getAttribute('name') || '',
-      placeholder: el.getAttribute('placeholder') || '',
-      inputType: el.getAttribute('type') || 'text',
-      attrValue: el.getAttribute('value') || '',
-      className: typeof el.className === 'string' ? el.className : '',
-      occurrenceIndex: computeInputOccurrenceIndex(el)
-    };
-    el.setAttribute('data-ps-editing', '1');
   }
 
   function commitActiveText(cancel){
@@ -1449,7 +1011,6 @@ export function buildVisualEditorScript(): string {
 
   function startTextEdit(el){
     if (activeTextEl === el) return;
-    if (activeInputEl) commitActiveInput(false);
     if (activeTextEl) commitActiveText(false);
 
     var oldText = el.innerText !== undefined ? el.innerText : (el.textContent || '');
@@ -1486,7 +1047,7 @@ export function buildVisualEditorScript(): string {
 
   document.addEventListener('mousemove', function(e){
     if (!editMode) return;
-    if ((activeTextEl && activeTextEl.contains(e.target)) || (activeInputEl && activeInputEl === e.target)) {
+    if (activeTextEl && activeTextEl.contains(e.target)) {
       clearHover();
       return;
     }
@@ -1495,24 +1056,15 @@ export function buildVisualEditorScript(): string {
       clearHover();
       return;
     }
-    var hoverKind = resolved.kind === 'input' ? 'text' : resolved.kind;
     if (hoveredEl !== resolved.el) {
       clearHover();
       hoveredEl = resolved.el;
-      hoveredEl.setAttribute('data-ps-hover', hoverKind);
+      hoveredEl.setAttribute('data-ps-hover', resolved.kind);
     }
   }, true);
 
   document.addEventListener('mouseleave', function(){
     clearHover();
-  }, true);
-
-  document.addEventListener('focusin', function(e){
-    if (!editMode) return;
-    if (isEditableInputEl(e.target)) {
-      clearHover();
-      startInputEdit(e.target);
-    }
   }, true);
 
   document.addEventListener('click', function(e){
@@ -1524,19 +1076,11 @@ export function buildVisualEditorScript(): string {
     var resolved = resolveTarget(e.target);
     if (!resolved) return;
 
-    if (resolved.kind === 'input') {
-      clearHover();
-      startInputEdit(resolved.el);
-      // Allow native focus & cursor editing inside inputs/textareas
-      return;
-    }
-
     e.preventDefault();
     e.stopPropagation();
     if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
 
     if (resolved.kind === 'image') {
-      if (activeInputEl) commitActiveInput(false);
       if (activeTextEl) commitActiveText(false);
       var el = resolved.el;
       var requestId = 'imgreq_' + Date.now() + '_' + (++reqCounter);
@@ -1566,22 +1110,6 @@ export function buildVisualEditorScript(): string {
   }, true);
 
   document.addEventListener('keydown', function(e){
-    if (activeInputEl) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        var escInput = activeInputEl;
-        commitActiveInput(true);
-        try { escInput && escInput.blur(); } catch (err) {}
-      } else if (e.key === 'Enter' && activeInputEl.tagName === 'INPUT') {
-        e.preventDefault();
-        e.stopPropagation();
-        var curInput = activeInputEl;
-        commitActiveInput(false);
-        try { curInput.blur(); } catch (err) {}
-      }
-      return;
-    }
     if (!activeTextEl) return;
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -1597,9 +1125,7 @@ export function buildVisualEditorScript(): string {
   }, true);
 
   document.addEventListener('blur', function(e){
-    if (activeInputEl && e.target === activeInputEl) {
-      commitActiveInput(false);
-    } else if (activeTextEl && e.target === activeTextEl) {
+    if (activeTextEl && e.target === activeTextEl) {
       commitActiveText(false);
     }
   }, true);
@@ -1625,6 +1151,7 @@ export function buildVisualEditorScript(): string {
     var data = event.data;
     if (!data) return;
 
+    // Relay visual edit events emitted from nested sub-frame iframes up to PatchStudio host
     if (data.source === 'patchstudio-visual-edit' && event.source !== window && event.source !== window.parent) {
       if (data.kind === 'ready') {
         try {
@@ -1645,7 +1172,6 @@ export function buildVisualEditorScript(): string {
       document.documentElement.setAttribute('data-ps-edit-mode', editMode ? 'on' : 'off');
       if (!editMode) {
         clearHover();
-        if (activeInputEl) commitActiveInput(false);
         if (activeTextEl) commitActiveText(false);
       }
       broadcastToChildFrames(data);

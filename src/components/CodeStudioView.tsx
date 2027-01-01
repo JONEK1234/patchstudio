@@ -9,7 +9,6 @@ import {
   FileEdit,
   FileText,
   FolderOpen,
-  Github,
   Image as ImageIcon,
   Info,
   Layers,
@@ -803,16 +802,6 @@ export function CodeStudioView({
                     <Download className="w-3.5 h-3.5" />
                     <span>ZIP pulito</span>
                   </button>
-                  {onGoToGitHub && (
-                    <button
-                      type="button"
-                      onClick={() => onGoToGitHub(externalName, externalFiles, false)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 transition-opacity"
-                    >
-                      <Github className="w-3.5 h-3.5" />
-                      <span>Carica su GitHub</span>
-                    </button>
-                  )}
                   {(report.stats.noiseFiles > 0 || report.stats.duplicateFiles > 0) && (
                     <button
                       type="button"

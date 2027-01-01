@@ -141,21 +141,6 @@ export async function listUserRepos(token: string): Promise<GitHubRepoSummary[]>
   return ghFetch<GitHubRepoSummary[]>(token, '/user/repos?per_page=60&sort=updated&affiliation=owner');
 }
 
-export async function getGitHubRepo(
-  token: string,
-  owner: string,
-  repo: string
-): Promise<GitHubRepoSummary | null> {
-  try {
-    return await ghFetch<GitHubRepoSummary>(
-      token,
-      `/repos/${encodeURIComponent(owner.trim())}/${encodeURIComponent(repo.trim())}`
-    );
-  } catch {
-    return null;
-  }
-}
-
 export async function createGitHubRepo(
   token: string,
   name: string,
@@ -279,37 +264,28 @@ export async function pushFilesToGitHub(options: {
   }
 
   onProgress?.(`Caricamento ${filesToPush.length} file su GitHub...`);
-  const treeItems: Array<{ path: string; mode: '100644'; type: 'blob'; sha: string }> = [];
-  const BATCH_SIZE = 6;
-  for (let i = 0; i < filesToPush.length; i += BATCH_SIZE) {
-    const batch = filesToPush.slice(i, i + BATCH_SIZE);
-    const batchResults = await Promise.all(
-      batch.map(async (file) => {
-        const contentBase64 = file.isBinary
-          ? extractRawBase64(file.content)
-          : utf8ToBase64(file.content);
+  const treeItems = await Promise.all(
+    filesToPush.map(async (file) => {
+      const contentBase64 = file.isBinary
+        ? extractRawBase64(file.content)
+        : utf8ToBase64(file.content);
 
-        const blob = await ghFetch<{ sha: string }>(token, `${repoPath}/git/blobs`, {
-          method: 'POST',
-          body: JSON.stringify({
-            content: contentBase64,
-            encoding: 'base64',
-          }),
-        });
+      const blob = await ghFetch<{ sha: string }>(token, `${repoPath}/git/blobs`, {
+        method: 'POST',
+        body: JSON.stringify({
+          content: contentBase64,
+          encoding: 'base64',
+        }),
+      });
 
-        return {
-          path: file.path,
-          mode: '100644' as const,
-          type: 'blob' as const,
-          sha: blob.sha,
-        };
-      })
-    );
-    treeItems.push(...batchResults);
-    onProgress?.(
-      `Caricamento file ${Math.min(i + BATCH_SIZE, filesToPush.length)}/${filesToPush.length} su GitHub...`
-    );
-  }
+      return {
+        path: file.path,
+        mode: '100644' as const,
+        type: 'blob' as const,
+        sha: blob.sha,
+      };
+    })
+  );
 
   onProgress?.('Creazione albero e commit...');
   const newTree = await ghFetch<{ sha: string }>(token, `${repoPath}/git/trees`, {
