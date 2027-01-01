@@ -200,11 +200,44 @@ function stripOuterCodeFence(raw: string): string {
  * Normalizes Gemini/ChatGPT copy-paste artifacts where `>>>` gets turned into
  * Markdown blockquote arrows like `> > > REPLACE`.
  */
+function stripLeadingLangLabel(filePath: string, raw: string): string {
+  const lower = filePath.toLowerCase();
+  let s = raw.replace(/^\s*(?:content_copy|copy code|copia codice|copia|copy)\s*(?:\n|$)/i, '').trimStart();
+
+  // Strip standalone language header line inserted by mobile/web copy (e.g. "json\n{...}" or "markdown\n# ...")
+  const lineMatch = /^(json|jsonc|markdown|md|text|txt|plaintext|html|htm|css|scss|sass|less|javascript|js|mjs|cjs|typescript|ts|tsx|jsx|svg|xml|yaml|yml|toml|sql|bash|sh|shell|env|ini|rules|diff)\s*\n+([\s\S]+)$/i.exec(s);
+  if (lineMatch) {
+    return lineMatch[2];
+  }
+
+  // Strip inline language token glued by flattened mobile copy before JSON/HTML/Markdown/code
+  if (lower.endsWith('.json')) {
+    const m = /^(?:json|jsonc|text|plaintext)\s+(?=[{[])/i.exec(s);
+    if (m) s = s.slice(m[0].length);
+  } else if (/\.(md|markdown|txt)$/i.test(lower)) {
+    const m = /^(?:markdown|md|text|plaintext)\s+(?=[#*>\-a-zA-Z0-9])/i.exec(s);
+    if (m) s = s.slice(m[0].length);
+  } else if (/\.(html?|svg|xml)$/i.test(lower)) {
+    const m = /^(?:html|htm|svg|xml|text)\s+(?=<)/i.exec(s);
+    if (m) s = s.slice(m[0].length);
+  } else {
+    const m = /^(?:javascript|js|mjs|cjs|typescript|ts|tsx|jsx|css|scss|sql|bash|sh)\s+(?=(?:import|export|const|let|var|function|class|interface|type|\/\*|\/\/|@|\.|#|:root|CREATE|SELECT))/i.exec(s);
+    if (m) s = s.slice(m[0].length);
+  }
+
+  return s;
+}
+
 function normalizeCopiedMarkdown(raw: string): string {
   return raw
     .replace(/\r\n/g, '\n')
     .split('\n')
     .map((line) => {
+      const trimmed = line.trim();
+      // Drop standalone UI copy buttons captured when selecting text on mobile/AI Studio
+      if (/^(?:content_copy|copy code|copia codice|download)$/i.test(trimmed)) {
+        return '';
+      }
       // Turn spaced blockquote markers back into >>> only when followed by known protocol keywords
       if (/^(?:>\s*){3}(?:REPLACE|END)\b/i.test(line)) {
         return line.replace(/^(?:>\s*){3}/, '>>>');
@@ -365,12 +398,13 @@ function formatFlattenedFileContent(filePath: string, rawContent: string): strin
   // Already multiline? Keep it untouched!
   if (trimmed.includes('\n')) return trimmed;
 
-  // 1. JSON files: exact pretty-print
+  // 1. JSON files: exact pretty-print (strip any glued language label first)
   if (lower.endsWith('.json')) {
+    const cleanJson = stripLeadingLangLabel(filePath, trimmed);
     try {
-      return JSON.stringify(JSON.parse(trimmed), null, 2);
+      return JSON.stringify(JSON.parse(cleanJson), null, 2);
     } catch {
-      return restoreFlattenedCodeFormatting(trimmed, '');
+      return restoreFlattenedCodeFormatting(cleanJson, '');
     }
   }
 
@@ -719,11 +753,13 @@ export function parsePatchResponse(
     }
   }
 
-  // 2. FILE: path (with fenced code block) — supports nested TS/React paths & dotfiles (.gitignore, .env.example)
+  // 2. FILE: path (with fenced code block) — supports nested TS/React paths, dotfiles, list markers & copy artifacts
+  const matchedFenceRanges: Array<{ start: number; end: number }> = [];
   const fileFenceRegex =
-    /(?:^|\n)(?:#{1,4}\s*|\*{1,2})?(?:FILE|CREATE|OVERWRITE):\s*`?([a-zA-Z0-9._\-/]+)`?(?:\*{1,2})?\s*:?\s*\n+```[a-zA-Z0-9_-]*\n([\s\S]*?)\n```/gi;
+    /(?:^|\n)(?:[-*•]\s+|\d+[.)]\s+)?(?:#{1,4}\s*|\*{1,2})?(?:FILE|CREATE|OVERWRITE):\s*`?([a-zA-Z0-9._\-/]+)`?(?:\*{1,2})?\s*:?[ \t]*\n+(?:[ \t]*(?:json|jsonc|markdown|md|text|txt|html|htm|css|scss|js|mjs|cjs|ts|tsx|jsx|svg|xml|yaml|yml|toml|sql|bash|sh)[ \t]*\n+)?[ \t]*```[a-zA-Z0-9_-]*[ \t]*\n([\s\S]*?)\n[ \t]*```/gi;
   let ffMatch: RegExpExecArray | null;
   while ((ffMatch = fileFenceRegex.exec(text)) !== null) {
+    matchedFenceRanges.push({ start: ffMatch.index, end: ffMatch.index + ffMatch[0].length });
     const cleanPath = sanitizeFilePath(ffMatch[1]);
     if (!cleanPath) continue;
     // Accept files with an extension OR known dotfiles/extensionless filenames
@@ -745,18 +781,35 @@ export function parsePatchResponse(
     }
   }
 
-  // 2b. Fenceless / flattened FILE: path ... (handles Gemini Web/mobile copy-paste that strips ALL newlines & ``` backticks!)
-  if (operations.length === 0 && /(?:FILE|CREATE|OVERWRITE):\s*[a-zA-Z0-9._\-/]+/i.test(text)) {
+  // 2b. Fenceless / flattened FILE: path ... (handles Gemini Web/mobile/AI Studio copy-paste that strips newlines or ``` backticks!)
+  if (/(?:FILE|CREATE|OVERWRITE):\s*[a-zA-Z0-9._\-/]+/i.test(text)) {
+    const residualText =
+      matchedFenceRanges.length > 0
+        ? matchedFenceRanges
+            .slice()
+            .sort((a, b) => b.start - a.start)
+            .reduce(
+              (acc, r) => `${acc.slice(0, r.start)}\n${acc.slice(r.end)}`,
+              text
+            )
+        : text;
     const markerRegex =
       /(?<![A-Za-z0-9_'"`])(?:FILE|CREATE|OVERWRITE):\s*`?((?:\.env\.example|\.env\.local|\.env|\.gitignore|\.gitattributes|Dockerfile|Makefile|LICENSE|Procfile|README(?:\.md)?)|[a-zA-Z0-9._\-/]+\.(?:webmanifest|gitignore|example|graphql|postcss|svelte|rules|ipynb|astro|html|htm|scss|sass|less|json|lock|yaml|yml|toml|conf|mjs|cjs|jsx|tsx|css|svg|xml|txt|csv|sql|env|ini|vue|php|py|rb|go|rs|java|kt|md|sh|js|ts))`?/gi;
     const markers: Array<{ keywordStart: number; bodyStart: number; path: string }> = [];
     let mm: RegExpExecArray | null;
-    while ((mm = markerRegex.exec(text)) !== null) {
+    while ((mm = markerRegex.exec(residualText)) !== null) {
       // Extra guard: if preceded immediately by a word or quote, skip false positive inside code strings
-      const prevChar = mm.index > 0 ? text[mm.index - 1] : '';
+      const prevChar = mm.index > 0 ? residualText[mm.index - 1] : '';
       if (prevChar && /[A-Za-z0-9_'"`]/.test(prevChar)) continue;
       const cleanPath = sanitizeFilePath(mm[1]);
       if (!cleanPath) continue;
+      if (
+        operations.some(
+          (op) => (op.type === 'create' || op.type === 'overwrite') && op.path === cleanPath
+        )
+      ) {
+        continue;
+      }
       markers.push({
         keywordStart: mm.index,
         bodyStart: mm.index + mm[0].length,
@@ -769,9 +822,10 @@ export function parsePatchResponse(
       for (let i = 0; i < markers.length; i++) {
         const cur = markers[i];
         const next = markers[i + 1];
-        const rawSlice = text.slice(cur.bodyStart, next ? next.keywordStart : text.length);
+        const rawSlice = residualText.slice(cur.bodyStart, next ? next.keywordStart : residualText.length);
         let body = rawSlice.replace(/^\s*:\s*/, '').replace(/^\n+/, '').replace(/\s+$/, '');
         body = stripOuterCodeFence(body.trim());
+        body = stripLeadingLangLabel(cur.path, body);
         if (!body) continue;
 
         const wasFlattened = !body.includes('\n') && (body.length > 80 || cur.path.toLowerCase().includes('.env'));
@@ -861,7 +915,7 @@ export function parsePatchResponse(
   // 6. Very forgiving fallback: plain markdown code blocks preceded by a filename line
   // e.g. "### src/App.tsx\n```tsx\n...\n```" or "**firestore.rules**\n```text\n...\n```"
   const mdRegex =
-    /(?:^|\n)(?:#{1,4}\s*|\*{1,2}|`)?([a-zA-Z0-9._\-/]+\.(?:html|htm|css|scss|js|mjs|cjs|ts|tsx|jsx|json|svg|txt|md|rules|yml|yaml|sql|example|gitignore|env|sh))(?:\*{1,2}|`)?\s*:?\s*\n+```[a-zA-Z0-9_-]*\n([\s\S]*?)\n```/gi;
+    /(?:^|\n)(?:[-*•]\s+|\d+[.)]\s+)?(?:#{1,4}\s*|\*{1,2}|`)?([a-zA-Z0-9._\-/]+\.(?:html|htm|css|scss|js|mjs|cjs|ts|tsx|jsx|json|svg|txt|md|rules|yml|yaml|sql|example|gitignore|env|sh))(?:\*{1,2}|`)?\s*:?[ \t]*\n+(?:[ \t]*(?:json|jsonc|markdown|md|text|txt|html|htm|css|scss|js|mjs|cjs|ts|tsx|jsx|svg|xml|yaml|yml|toml|sql|bash|sh)[ \t]*\n+)?[ \t]*```[a-zA-Z0-9_-]*[ \t]*\n([\s\S]*?)\n[ \t]*```/gi;
   let mdMatch: RegExpExecArray | null;
   while ((mdMatch = mdRegex.exec(text)) !== null) {
     const cleanPath = sanitizeFilePath(mdMatch[1]);
@@ -912,6 +966,31 @@ export function parsePatchResponse(
           path: 'index.html',
           content: bareHtml[1].trim(),
         });
+      }
+    }
+  }
+
+  // 8b. Bare package.json paste fallback (JSON object containing dependencies/scripts)
+  if (operations.length === 0 && !hasExplicitProtocolMarkers) {
+    const candidate = stripLeadingLangLabel('package.json', stripOuterCodeFence(text.trim())).trim();
+    if (candidate.startsWith('{') && candidate.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(candidate) as Record<string, unknown>;
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          ('dependencies' in parsed || 'devDependencies' in parsed || 'scripts' in parsed)
+        ) {
+          operations.push({
+            id: `op_${++opCounter}`,
+            type: 'overwrite',
+            path: 'package.json',
+            content: JSON.stringify(parsed, null, 2),
+          });
+        }
+      } catch {
+        // not valid JSON
       }
     }
   }

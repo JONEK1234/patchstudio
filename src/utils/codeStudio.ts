@@ -999,6 +999,7 @@ export function analyzeProjectFiles(
 
   for (const tf of textFiles) {
     if (isInternalArtifactPath(tf.path) || isNoiseFilePath(tf.path, tf.content)) continue;
+    const isCodeModule = /\.(ts|tsx|js|jsx|mjs|cjs)$/i.test(tf.path);
     const refs = Array.from(
       tf.content.matchAll(/['"`](?!(?:https?:|data:|blob:|\/\/))([^'"`\s<>()]+\.(?:png|jpg|jpeg|webp|gif|svg|ico|avif|dds|bmp))['"`]/gi)
     );
@@ -1010,6 +1011,15 @@ export function analyzeProjectFiles(
       if (rawRef.includes('${') || rawRef.includes('*') || rawRef.includes('{{')) continue;
       const lowerRef = rawRef.toLowerCase();
       const baseRef = lowerRef.split('/').pop() || lowerRef;
+      // Generated PWA icon names written by code generators (like pwaGenerator.ts) are not missing assets
+      if (
+        isCodeModule &&
+        /^(pwa-192x192\.png|pwa-512x512\.png|pwa-maskable-512x512\.png|apple-touch-icon\.png)$/.test(
+          baseRef
+        )
+      ) {
+        continue;
+      }
       const publicPrefixed = `public/${lowerRef}`;
       if (
         !existingPathsLower.has(lowerRef) &&

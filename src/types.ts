@@ -1,4 +1,18 @@
-export type WorkspaceSection = 'editor' | 'studio' | 'pwa' | 'github' | 'export';
+export type WorkspaceSection = 'editor' | 'studio' | 'snippets' | 'pwa' | 'github' | 'export';
+
+export type SnippetCategory = 'Sicurezza' | 'UI' | 'Utility' | 'API' | 'Altro';
+
+export interface CodeSnippet {
+  id: string;
+  title: string;
+  description: string;
+  category: SnippetCategory;
+  language: string;
+  filePath: string;
+  code: string;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export type EditorSplitMode = 'split' | 'preview' | 'code';
 

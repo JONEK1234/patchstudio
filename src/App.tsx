@@ -6,11 +6,15 @@ import { CodeStudioView } from './components/CodeStudioView';
 import { DiffModal } from './components/DiffModal';
 import { ExportView } from './components/ExportView';
 import { FileExplorer } from './components/FileExplorer';
+import { FullscreenHtmlViewer } from './components/FullscreenHtmlViewer';
 import { GitHubView } from './components/GitHubView';
+import { MobileSaveSheet } from './components/MobileSaveSheet';
 import { PreviewPane } from './components/PreviewPane';
 import { ProjectManagerModal } from './components/ProjectManagerModal';
 import { PwaView } from './components/PwaView';
+import { SnippetsView } from './components/SnippetsView';
 import { TopBar } from './components/TopBar';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   EditorSplitMode,
   GitHubConfig,
@@ -50,6 +54,15 @@ import {
   VisualImageEditPayload,
   VisualTextEditPayload,
 } from './utils/visualEditEngine';
+import {
+  dataUrlToBlob,
+  IncomingDownloadPayload,
+  inferMimeType,
+  isIOSDevice,
+  normalizeDownloadFilename,
+  saveProjectIframeStorageOp,
+  triggerBrowserAnchorDownload,
+} from './utils/iphoneDownload';
 
 function slugify(name: string): string {
   return (
@@ -93,8 +106,21 @@ export default function App() {
   } | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
+  const [fullscreenState, setFullscreenState] = useState<{
+    open: boolean;
+    overrideHtml: string | null;
+    overrideFiles: ProjectFile[] | null;
+    overrideTitle: string | null;
+  }>({ open: false, overrideHtml: null, overrideFiles: null, overrideTitle: null });
+  const [pendingDownload, setPendingDownload] = useState<IncomingDownloadPayload | null>(null);
+  const isOnline = useOnlineStatus();
   const dragCounterRef = useRef(0);
   const lastChatTapRef = useRef(0);
+  const activeProjectIdRef = useRef(activeProjectId);
+  activeProjectIdRef.current =
+    fullscreenState.open && fullscreenState.overrideTitle
+      ? `ext_${slugify(fullscreenState.overrideTitle)}`
+      : activeProjectId;
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) ?? projects[0],
@@ -141,6 +167,68 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  // Global bridge for iframe downloads ("Scarica foto" / blobs / <a download>) and persistent sandboxed localStorage
+  useEffect(() => {
+    const handleIframeMessage = (event: MessageEvent) => {
+      const data = event.data as {
+        source?: string;
+        op?: 'set' | 'remove' | 'clear';
+        key?: string;
+        value?: string;
+        filename?: string;
+        mimeType?: string;
+        dataUrl?: string;
+        fallbackUrl?: string;
+        sizeBytes?: number;
+      } | null;
+      if (!data || typeof data !== 'object') return;
+
+      if (data.source === 'patchstudio-app-storage') {
+        if (data.op === 'set' || data.op === 'remove' || data.op === 'clear') {
+          saveProjectIframeStorageOp(activeProjectIdRef.current, data.op, data.key, data.value);
+        }
+        return;
+      }
+
+      if (data.source !== 'patchstudio-download') return;
+
+      const mimeType = inferMimeType(data.mimeType, data.filename || '', data.dataUrl);
+      const filename = normalizeDownloadFilename(data.filename, mimeType);
+      const hasDataUrl = typeof data.dataUrl === 'string' && data.dataUrl.startsWith('data:');
+
+      // On iPhone/iPad, open the native-feeling Save Sheet so fresh-gesture Share ("Salva in Foto / File")
+      // and top-level <a download> always succeed even when originating inside a sandboxed iframe.
+      if (isIOSDevice() || !hasDataUrl) {
+        setPendingDownload({
+          id: `dl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          filename,
+          mimeType,
+          dataUrl: hasDataUrl ? data.dataUrl : undefined,
+          fallbackUrl: typeof data.fallbackUrl === 'string' ? data.fallbackUrl : undefined,
+          sizeBytes: typeof data.sizeBytes === 'number' ? data.sizeBytes : undefined,
+        });
+        return;
+      }
+
+      try {
+        const blob = dataUrlToBlob(data.dataUrl!, mimeType);
+        triggerBrowserAnchorDownload(blob, filename);
+        showToast(`Download avviato: ${filename}`);
+      } catch {
+        setPendingDownload({
+          id: `dl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          filename,
+          mimeType,
+          dataUrl: data.dataUrl,
+          sizeBytes: data.sizeBytes,
+        });
+      }
+    };
+
+    window.addEventListener('message', handleIframeMessage);
+    return () => window.removeEventListener('message', handleIframeMessage);
+  }, [showToast]);
 
   // Persist projects safely to IndexedDB (+ small localStorage mirror) only AFTER hydration
   useEffect(() => {
@@ -651,6 +739,42 @@ export default function App() {
     [activeProject.files, showToast, updateActiveProject]
   );
 
+  // Opens an external HTML / MHTML / ZIP directly in the iPhone-ready fullscreen viewer
+  // without altering or overwriting the user's currently active project.
+  const handleOpenHtmlFilesFullscreen = useCallback(
+    async (fileList: FileList) => {
+      if (!fileList || fileList.length === 0) return;
+      const pickedName = fileList[0]?.name || 'pagina.html';
+      setUploadProgress({
+        stage: 'reading',
+        current: 0,
+        total: fileList.length,
+        currentFile: pickedName,
+      });
+      try {
+        const result = await importUploadedFiles(fileList, (progress) => {
+          setUploadProgress(progress);
+        });
+        if (result.imported.length === 0) {
+          showToast('Nessun file HTML/MHTML/ZIP compatibile trovato.');
+          return;
+        }
+        const displayTitle = pickedName.replace(/\.(html?|mhtml?|zip)$/i, '') || 'Pagina HTML';
+        setFullscreenState({
+          open: true,
+          overrideHtml: null,
+          overrideFiles: result.imported,
+          overrideTitle: displayTitle,
+        });
+      } catch {
+        showToast('Impossibile aprire il file HTML selezionato.');
+      } finally {
+        setUploadProgress(null);
+      }
+    },
+    [showToast]
+  );
+
   const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
     if (activeSection === 'studio') return;
     if (!e.dataTransfer?.types?.includes('Files')) return;
@@ -761,6 +885,62 @@ export default function App() {
     updateActiveProject((proj) => ({ ...proj, github }));
   };
 
+  const handleApplyGeneratedFiles = useCallback(
+    (filesToUpsert: Array<{ path: string; content: string }>, label: string) => {
+      if (filesToUpsert.length === 0) return;
+      const now = Date.now();
+      const previousSnapshot = activeProject.files.map((f) => ({ ...f }));
+      const fileMap = new Map(activeProject.files.map((f) => [f.path, { ...f }]));
+      const changedPaths: string[] = [];
+
+      for (const item of filesToUpsert) {
+        fileMap.set(item.path, {
+          path: item.path,
+          content: item.content,
+          updatedAt: now,
+        });
+        changedPaths.push(item.path);
+      }
+
+      const nextFiles = Array.from(fileMap.values()).sort((a, b) =>
+        a.path === 'index.html'
+          ? -1
+          : b.path === 'index.html'
+            ? 1
+            : a.path.localeCompare(b.path)
+      );
+
+      const historyEntry: PatchHistoryEntry = {
+        id: 'hist_cf2_' + now,
+        timestamp: now,
+        label: label.slice(0, 70),
+        summary: `${changedPaths.length} file aggiornati`,
+        filesChanged: changedPaths,
+        snapshot: nextFiles.map((f) => ({ ...f })),
+        previousSnapshot,
+      };
+
+      updateActiveProject((proj) => ({
+        ...proj,
+        files: nextFiles,
+        history: [...proj.history.slice(-24), historyEntry],
+        messages: [
+          ...proj.messages,
+          {
+            id: 'msg_cf2_' + now,
+            role: 'system',
+            text: `${label} (${changedPaths.join(', ')}).`,
+            timestamp: now,
+            appliedFiles: changedPaths,
+            historyId: historyEntry.id,
+          },
+        ],
+      }));
+      showToast(label);
+    },
+    [activeProject.files, showToast, updateActiveProject]
+  );
+
   const handleCreateProject = (
     templateId: ProjectTemplateId,
     name: string,
@@ -848,6 +1028,80 @@ export default function App() {
     });
   };
 
+  const findMatchingProject = useCallback(
+    (name: string, files: ProjectFile[]): Project | undefined => {
+      const targetName = (name || '').trim().toLowerCase();
+      // 1. Exact project name match (prefer one with GitHub link)
+      const byName = projects
+        .filter((p) => p.name.trim().toLowerCase() === targetName && targetName.length > 0)
+        .sort((a, b) => (b.github.lastPushedAt || 0) - (a.github.lastPushedAt || 0));
+      if (byName.length > 0) return byName[0];
+
+      // 2. Non-generic package.json "name" match
+      const extractPkgName = (list: ProjectFile[]): string => {
+        const pkg = list.find((f) => !f.isBinary && f.path.toLowerCase() === 'package.json');
+        if (!pkg) return '';
+        try {
+          const parsed = JSON.parse(pkg.content) as { name?: unknown };
+          const raw = typeof parsed.name === 'string' ? parsed.name.trim().toLowerCase() : '';
+          if (!raw || /^(app|my-app|vite-project|react-example|project|starter)$/.test(raw)) {
+            return '';
+          }
+          return raw;
+        } catch {
+          return '';
+        }
+      };
+
+      const incomingPkgName = extractPkgName(files);
+      if (incomingPkgName) {
+        const byPkg = projects
+          .filter((p) => extractPkgName(p.files) === incomingPkgName)
+          .sort((a, b) => (b.github.lastPushedAt || 0) - (a.github.lastPushedAt || 0));
+        if (byPkg.length > 0) return byPkg[0];
+      }
+
+      // 3. Strong source-file fingerprint overlap (e.g. modified ZIP renamed to something-v2.zip)
+      const codePaths = (list: ProjectFile[]): Set<string> =>
+        new Set(
+          list
+            .filter(
+              (f) =>
+                !f.isBinary &&
+                /^(src|server|api)\/|^index\.html$/i.test(f.path.replace(/\\/g, '/'))
+            )
+            .map((f) => f.path.replace(/\\/g, '/').toLowerCase())
+        );
+
+      const incomingPaths = codePaths(files);
+      if (incomingPaths.size >= 5) {
+        let bestProj: Project | undefined;
+        let bestScore = 0;
+        for (const p of projects) {
+          const pPaths = codePaths(p.files);
+          if (pPaths.size < 5) continue;
+          let shared = 0;
+          for (const path of incomingPaths) {
+            if (pPaths.has(path)) shared++;
+          }
+          const minSize = Math.min(incomingPaths.size, pPaths.size);
+          const ratio = shared / minSize;
+          if (shared >= 5 && ratio >= 0.6) {
+            const score = ratio * 100 + (p.github.lastPushedAt ? 20 : 0) + (p.github.repo ? 10 : 0);
+            if (score > bestScore) {
+              bestScore = score;
+              bestProj = p;
+            }
+          }
+        }
+        if (bestProj) return bestProj;
+      }
+
+      return undefined;
+    },
+    [projects]
+  );
+
   const handleImportProjectFromStudio = (
     name: string,
     files: ProjectFile[],
@@ -860,11 +1114,7 @@ export default function App() {
           ? 1
           : a.path.localeCompare(b.path)
     );
-    const existing = reuseExisting
-      ? projects.find(
-          (p) => p.name.trim().toLowerCase() === (name || '').trim().toLowerCase()
-        )
-      : undefined;
+    const existing = reuseExisting ? findMatchingProject(name, files) : undefined;
 
     if (existing) {
       const previousSnapshot = existing.files.map((f) => ({ ...f }));
@@ -942,10 +1192,9 @@ export default function App() {
       return;
     }
 
-    // Reuse an existing project with the same name so its linked GitHub repo & link stay intact
-    const existing = projects.find(
-      (p) => p.name.trim().toLowerCase() === (name || '').trim().toLowerCase()
-    );
+    // Reuse an existing project matching by name, package.json name, or source-file overlap
+    // so uploading a renamed modified ZIP still updates the exact same GitHub repository
+    const existing = findMatchingProject(name, files);
     const sortedFiles = [...files].sort((a, b) =>
       a.path === 'index.html'
         ? -1
@@ -963,7 +1212,11 @@ export default function App() {
       );
       setActiveProjectId(existing.id);
       setActiveSection('github');
-      showToast(`"${existing.name}" aggiornato e pronto per il push sullo stesso link GitHub.`);
+      showToast(
+        existing.github.repo
+          ? `"${existing.name}" aggiornato: pronto per push su ${existing.github.owner ? `${existing.github.owner}/` : ''}${existing.github.repo}.`
+          : `"${existing.name}" aggiornato e pronto per il push sullo stesso link GitHub.`
+      );
       return;
     }
 
@@ -1274,6 +1527,7 @@ export default function App() {
                   } flex-1 min-w-0 min-h-0`}
                 >
                   <PreviewPane
+                    projectId={activeProject.id}
                     projectName={activeProject.name}
                     files={activeProject.files}
                     refreshKey={previewRefreshKey}
@@ -1290,6 +1544,17 @@ export default function App() {
                       showToast('Errore allegato al prompt.');
                     }}
                     onUploadFiles={handleUploadFiles}
+                    onOpenHtmlFullscreen={(fileList) => {
+                      void handleOpenHtmlFilesFullscreen(fileList);
+                    }}
+                    onOpenFullscreen={(liveHtml) => {
+                      setFullscreenState({
+                        open: true,
+                        overrideHtml: liveHtml || null,
+                        overrideFiles: null,
+                        overrideTitle: null,
+                      });
+                    }}
                     activeFilePath={activeFile?.path}
                     onVisualTextEdit={handleVisualTextEdit}
                     onVisualImageReplace={handleVisualImageReplace}
@@ -1312,6 +1577,14 @@ export default function App() {
         />
       )}
 
+      {activeSection === 'snippets' && (
+        <SnippetsView
+          project={activeProject}
+          onInsertFiles={handleApplyGeneratedFiles}
+          onShowToast={showToast}
+        />
+      )}
+
       {activeSection === 'pwa' && (
         <PwaView
           project={activeProject}
@@ -1324,6 +1597,7 @@ export default function App() {
         <GitHubView
           project={activeProject}
           onUpdateGitHubConfig={handleUpdateGitHubConfig}
+          onApplyProjectFiles={handleApplyGeneratedFiles}
         />
       )}
 
@@ -1332,6 +1606,17 @@ export default function App() {
           project={activeProject}
           allProjects={projects}
           onImportProjects={handleImportProjects}
+          onOpenFullscreen={() =>
+            setFullscreenState({
+              open: true,
+              overrideHtml: null,
+              overrideFiles: null,
+              overrideTitle: null,
+            })
+          }
+          onOpenHtmlFullscreen={(fileList) => {
+            void handleOpenHtmlFilesFullscreen(fileList);
+          }}
         />
       )}
 
@@ -1429,6 +1714,46 @@ export default function App() {
               </p>
             )}
           </div>
+        </div>
+      )}
+
+      <FullscreenHtmlViewer
+        open={fullscreenState.open}
+        title={fullscreenState.overrideTitle || activeProject.name}
+        projectId={
+          fullscreenState.overrideTitle
+            ? `ext_${slugify(fullscreenState.overrideTitle)}`
+            : activeProject.id
+        }
+        files={fullscreenState.overrideFiles || activeProject.files}
+        overrideHtml={fullscreenState.overrideHtml}
+        onClose={() =>
+          setFullscreenState({
+            open: false,
+            overrideHtml: null,
+            overrideFiles: null,
+            overrideTitle: null,
+          })
+        }
+        onPickHtmlFiles={(fileList) => {
+          void handleOpenHtmlFilesFullscreen(fileList);
+        }}
+        onToast={showToast}
+      />
+
+      <MobileSaveSheet
+        payload={pendingDownload}
+        onClose={() => setPendingDownload(null)}
+        onToast={showToast}
+      />
+
+      {!isOnline && (
+        <div
+          role="status"
+          className="fixed bottom-4 left-4 z-50 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-medium shadow-lg"
+        >
+          <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+          <span>Modalità offline attiva — dati locali disponibili</span>
         </div>
       )}
 

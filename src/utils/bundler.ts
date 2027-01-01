@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { Project, ProjectFile } from '../types';
+import { buildIphoneDownloadBridgeScript } from './iphoneDownload';
 import { buildVisualEditorScript } from './visualEditEngine';
 
 function normalizeRef(ref: string): string {
@@ -426,21 +427,33 @@ function buildHtmlDocumentAssets(
 
         if (forPreview) {
           const visualEditorScript = buildVisualEditorScript();
+          const dlBridge = buildIphoneDownloadBridgeScript({ hosted: true });
           frameHtml = frameHtml.replace(/<link[^>]*rel=["']manifest["'][^>]*>/gi, '');
           if (/<head[^>]*>/i.test(frameHtml)) {
-            frameHtml = frameHtml.replace(/<head[^>]*>/i, (m) => `${m}\n${visualEditorScript}`);
+            frameHtml = frameHtml.replace(
+              /<head[^>]*>/i,
+              (m) => `${m}\n${dlBridge}\n${visualEditorScript}`
+            );
           } else {
-            frameHtml = `${visualEditorScript}\n${frameHtml}`;
+            frameHtml = `${dlBridge}\n${visualEditorScript}\n${frameHtml}`;
+          }
+        } else {
+          const standaloneBridge = buildIphoneDownloadBridgeScript({ hosted: false });
+          if (/<head[^>]*>/i.test(frameHtml)) {
+            frameHtml = frameHtml.replace(/<head[^>]*>/i, (m) => `${m}\n${standaloneBridge}`);
+          } else {
+            frameHtml = `${standaloneBridge}\n${frameHtml}`;
           }
         }
 
-        // Remove dead relative src / existing srcdoc and ensure nested preview frame allows scripts for visual editing
+        // Remove dead relative src / existing srcdoc and ensure nested preview frame allows scripts/downloads/popups
         let nextAttrs = rawAttrs
           .replace(/\s+src=["'][^"']*["']/gi, '')
           .replace(/\s+srcdoc=["'][\s\S]*?["']/gi, '');
         if (forPreview) {
           nextAttrs = nextAttrs.replace(/\s+sandbox(?:=["'][^"']*["'])?/gi, '');
-          nextAttrs += ' sandbox="allow-scripts allow-forms allow-modals allow-downloads"';
+          nextAttrs +=
+            ' sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox"';
         }
         return `<iframe${nextAttrs} srcdoc="${escapeHtmlAttr(frameHtml)}"></iframe>`;
       }
@@ -452,9 +465,13 @@ function buildHtmlDocumentAssets(
 
 export function buildSingleFileHtml(
   files: ProjectFile[],
-  options: { forPreview?: boolean; titleFallback?: string } = {}
+  options: {
+    forPreview?: boolean;
+    titleFallback?: string;
+    persistedStorage?: Record<string, string>;
+  } = {}
 ): string {
-  const { forPreview = false, titleFallback = 'App Exportata' } = options;
+  const { forPreview = false, titleFallback = 'App Exportata', persistedStorage } = options;
 
   if (forPreview && isReactViteProject(files)) {
     return buildVitePreviewFallback(files, titleFallback);
@@ -527,20 +544,33 @@ export function buildSingleFileHtml(
   // In preview mode, strip manifest/service-worker registration to avoid noisy sandboxed iframe errors
   if (forPreview) {
     const visualEditorScript = buildVisualEditorScript();
+    const iphoneBridgeScript = buildIphoneDownloadBridgeScript({
+      hosted: true,
+      persistedStorage: persistedStorage || {},
+    });
     html = html.replace(/<link[^>]*rel=["']manifest["'][^>]*>/gi, '');
     html = html.replace(
       /navigator\.serviceWorker\.register\([^)]*\)/gi,
       'Promise.resolve()'
     );
     if (/<head[^>]*>/i.test(html)) {
-      html = html.replace(/<head[^>]*>/i, (m) => `${m}\n${PREVIEW_BRIDGE_SCRIPT}\n${visualEditorScript}`);
+      html = html.replace(
+        /<head[^>]*>/i,
+        (m) => `${m}\n${iphoneBridgeScript}\n${PREVIEW_BRIDGE_SCRIPT}\n${visualEditorScript}`
+      );
     } else {
-      html = `${PREVIEW_BRIDGE_SCRIPT}\n${visualEditorScript}\n${html}`;
+      html = `${iphoneBridgeScript}\n${PREVIEW_BRIDGE_SCRIPT}\n${visualEditorScript}\n${html}`;
     }
   } else {
-    // Strip broken relative manifest/sw references only if exporting pure single-file HTML
-    // (Single local HTML file opened via file:// cannot register a Service Worker)
+    // Strip broken relative manifest reference when exporting pure single-file HTML
+    // and inject standalone iPhone download bridge so "Scarica foto" & downloads work on iOS Safari.
+    const standaloneBridge = buildIphoneDownloadBridgeScript({ hosted: false });
     html = html.replace(/<link[^>]*rel=["']manifest["'][^>]*>\s*/gi, '');
+    if (/<head[^>]*>/i.test(html)) {
+      html = html.replace(/<head[^>]*>/i, (m) => `${m}\n${standaloneBridge}`);
+    } else {
+      html = `${standaloneBridge}\n${html}`;
+    }
   }
 
   return html;

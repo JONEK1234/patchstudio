@@ -1,5 +1,6 @@
 import { ChevronDown, FolderKanban, Moon, Plus, Sun } from 'lucide-react';
 import { Project, WorkspaceSection } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   project: Project;
@@ -15,6 +16,7 @@ interface TopBarProps {
 const NAV_ITEMS: { id: WorkspaceSection; label: string; shortLabel?: string }[] = [
   { id: 'editor', label: 'Crea' },
   { id: 'studio', label: 'Studio Codice', shortLabel: 'Studio' },
+  { id: 'snippets', label: 'Codici utili', shortLabel: 'Codici' },
   { id: 'pwa', label: 'App (PWA)', shortLabel: 'PWA' },
   { id: 'github', label: 'Pubblica' },
   { id: 'export', label: 'Scarica' },
@@ -38,7 +40,7 @@ export function TopBar({
     }
   };
   return (
-    <header className="h-14 shrink-0 flex items-center justify-between gap-2 sm:gap-4 px-3 sm:px-5 bg-white dark:bg-[#11141A] border-b border-slate-200 dark:border-[#232833] overflow-hidden">
+    <header className="min-h-14 shrink-0 flex items-center justify-between gap-2 sm:gap-4 px-3 sm:px-5 pt-[env(safe-area-inset-top)] bg-white dark:bg-[#11141A] border-b border-slate-200 dark:border-[#232833] overflow-hidden">
       {/* Zone 1: Brand + active project breadcrumb */}
       <div className="flex items-center gap-2 min-w-0 shrink">
         <span
@@ -101,8 +103,9 @@ export function TopBar({
         })}
       </nav>
 
-      {/* Zone 3: Theme toggle + primary action */}
-      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      {/* Zone 3: Install PWA + theme toggle + primary action */}
+      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+        <PWAInstallButton />
         <button
           type="button"
           onClick={onToggleTheme}

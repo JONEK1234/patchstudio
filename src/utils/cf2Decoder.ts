@@ -139,3 +139,68 @@ export function decodeCf2(input: string, seedText = DEFAULT_CF2_SEED): Cf2Decode
     return { ok: false, value: '', reason: 'UTF-8 non valido' };
   }
 }
+
+function rotl8(val: number, shift: number): number {
+  const s = ((shift % 8) + 8) % 8;
+  return (((val << s) | (val >>> (8 - s))) & 0xff) >>> 0;
+}
+
+function randomUint32(): number {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return buf[0] >>> 0;
+  }
+  return Math.floor(Math.random() * 0xffffffff) >>> 0;
+}
+
+export function encodeCf2(plainText: string, seedText = DEFAULT_CF2_SEED): Cf2DecodeResult {
+  const trimmed = plainText.trim();
+  if (!trimmed) {
+    return { ok: false, value: '', reason: 'Inserisci prima il testo o token da cifrare' };
+  }
+
+  const bytes = Array.from(new TextEncoder().encode(trimmed));
+  if (bytes.length === 0) {
+    return { ok: false, value: '', reason: 'Contenuto vuoto' };
+  }
+  if (bytes.length > MAX_CF2_TOKENS) {
+    return { ok: false, value: '', reason: 'Stringa troppo lunga per il formato CF2~' };
+  }
+
+  const cleanSeed = (seedText || DEFAULT_CF2_SEED).trim() || DEFAULT_CF2_SEED;
+  const salt32 = randomUint32();
+  const expectedCrc = crc16(bytes);
+
+  const streamSeed = fnv1a32(`${cleanSeed}|${salt32}|${bytes.length}`, 0x9e3779b9);
+  const rng = createMulberry32(streamSeed);
+  const perm = buildPermutation(bytes.length, rng);
+
+  const tokens: string[] = [];
+  for (let i = 0; i < perm.length; i += 1) {
+    const origByte = bytes[perm[i]];
+    const mask = Math.floor(rng() * 256);
+    const rot = 1 + Math.floor(rng() * 7);
+    const maskedByte = rotl8(origByte ^ mask, rot);
+    const prefix = 10 + Math.floor(Math.random() * 90);
+    tokens.push(`${prefix}${String(maskedByte).padStart(3, '0')}`);
+
+    // Insert lightweight decoy block occasionally (skipped automatically by decodeCf2)
+    if ((i + 1) % 3 === 0) {
+      const decoy = 100 + Math.floor(Math.random() * 899);
+      tokens.push(`x${decoy}`);
+    }
+  }
+
+  const saltHex = salt32.toString(16).toUpperCase().padStart(8, '0');
+  const crcHex = expectedCrc.toString(16).toUpperCase().padStart(4, '0');
+  const encoded = `${PAYLOAD_PREFIX}${saltHex}~${crcHex}::${tokens.join('|')}`;
+
+  // Guarantee exact round-trip before returning
+  const check = decodeCf2(encoded, cleanSeed);
+  if (!check.ok || check.value !== trimmed) {
+    return { ok: false, value: '', reason: 'Verifica codifica CF2~ non riuscita' };
+  }
+
+  return { ok: true, value: encoded };
+}

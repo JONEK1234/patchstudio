@@ -1,4 +1,13 @@
-import { Check, Download, FileCode2, FolderArchive, HardDriveDownload, Upload } from 'lucide-react';
+import {
+  Check,
+  Download,
+  FileCode2,
+  FolderArchive,
+  FolderOpen,
+  HardDriveDownload,
+  Maximize2,
+  Upload,
+} from 'lucide-react';
 import React, { useState } from 'react';
 import { Project } from '../types';
 import { buildProjectZipBlob, buildSingleFileHtml } from '../utils/bundler';
@@ -8,6 +17,8 @@ interface ExportViewProps {
   project: Project;
   allProjects: Project[];
   onImportProjects: (imported: Project[]) => void;
+  onOpenFullscreen?: () => void;
+  onOpenHtmlFullscreen?: (fileList: FileList) => void;
 }
 
 function slugify(name: string): string {
@@ -19,7 +30,13 @@ function slugify(name: string): string {
   );
 }
 
-export function ExportView({ project, allProjects, onImportProjects }: ExportViewProps) {
+export function ExportView({
+  project,
+  allProjects,
+  onImportProjects,
+  onOpenFullscreen,
+  onOpenHtmlFullscreen,
+}: ExportViewProps) {
   const [includeVercelJson, setIncludeVercelJson] = useState(true);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -132,18 +149,75 @@ export function ExportView({ project, allProjects, onImportProjects }: ExportVie
                 Progetto in un solo file HTML
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Unisce automaticamente <code className="font-mono">index.html</code>, fogli CSS, script JS e immagini in un unico file <strong>.html</strong> apribile ovunque con doppio clic.
+                Unisce <code className="font-mono">index.html</code>, CSS, JS e immagini in un unico file <strong>.html</strong> offline-ready con supporto integrato per i download su iPhone (foto, file, bottoni di scaricamento).
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleDownloadProjectHtml}
-              className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Scarica {slugify(project.name)}.html</span>
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadProjectHtml}
+                className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Scarica {slugify(project.name)}.html</span>
+              </button>
+              {onOpenFullscreen && (
+                <button
+                  type="button"
+                  onClick={onOpenFullscreen}
+                  className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg text-xs font-semibold border border-slate-300 dark:border-[#2E3646] text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D232E] transition-colors"
+                  title="Apri progetto a schermo intero"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span>Apri intero</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {/* 1b. Dedicated iPhone HTML opener */}
+          {onOpenHtmlFullscreen && (
+            <div className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#242A36] flex flex-col justify-between gap-4 md:col-span-2">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <Maximize2 className="w-5 h-5 text-emerald-500" />
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Apri file HTML a schermo intero (iPhone &amp; offline)
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Su iPhone i file <code className="font-mono">.html</code> e <code className="font-mono">.mhtml</code> non si aprono bene dall’app File. Caricali qui per eseguirli a tutto schermo con JavaScript attivo, memoria locale salvata e tasti <strong>Scarica foto / file</strong> funzionanti anche offline.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <label className="inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer transition-colors">
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>Scegli file HTML / MHTML / ZIP</span>
+                  <input
+                    type="file"
+                    accept=".html,.htm,.mhtml,.mht,.zip,text/html,application/zip"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        onOpenHtmlFullscreen(e.target.files);
+                      }
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+                {onOpenFullscreen && project.files.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onOpenFullscreen}
+                    className="inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-xs font-semibold border border-slate-300 dark:border-[#2E3646] text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-[#1D232E] transition-colors"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    <span>Apri progetto attuale a schermo intero</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* 2. ZIP export of active project */}
           <div className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#242A36] flex flex-col justify-between gap-4">

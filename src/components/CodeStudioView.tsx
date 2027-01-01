@@ -9,6 +9,7 @@ import {
   FileEdit,
   FileText,
   FolderOpen,
+  Github,
   Image as ImageIcon,
   Info,
   Layers,
@@ -167,6 +168,17 @@ export function CodeStudioView({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastSelfTapRef = useRef<number>(0);
   const pendingOpenSelfInPreviewRef = useRef<boolean>(false);
+  const lastUploadTapRef = useRef<number>(0);
+  const uploadPickerTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (uploadPickerTimerRef.current !== null) {
+        window.clearTimeout(uploadPickerTimerRef.current);
+        uploadPickerTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const activeFiles = sourceMode === 'external' ? externalFiles : project.files;
   const activeName = sourceMode === 'external' ? externalName : project.name;
@@ -578,6 +590,55 @@ export function CodeStudioView({
     void handleLoadSelfSource(false);
   };
 
+  const handleUploadButtonTap = () => {
+    if (isLoadingUpload) return;
+    const now = Date.now();
+    const delta = now - lastUploadTapRef.current;
+    lastUploadTapRef.current = now;
+    const isDoubleTap = delta >= 40 && delta <= 420;
+
+    if (isDoubleTap) {
+      lastUploadTapRef.current = 0;
+      if (uploadPickerTimerRef.current !== null) {
+        window.clearTimeout(uploadPickerTimerRef.current);
+        uploadPickerTimerRef.current = null;
+      }
+
+      // Smart auto-load on double tap:
+      // 1. If a project is open in preview/editor and we're viewing external files, jump to it.
+      // 2. Otherwise (empty project or already viewing active project), load PatchStudio itself.
+      if (project.files.length > 0 && sourceMode === 'external') {
+        setSourceMode('active');
+        setActiveTab('improve');
+        onShowToast(
+          `Caricato "${project.name}" (${project.files.length} file): pronto per "Carica su GitHub"!`
+        );
+        return;
+      }
+
+      if (isSelfSourceLoaded && externalFiles.length > 0 && sourceMode !== 'external') {
+        setSourceMode('external');
+        setActiveTab('improve');
+        onShowToast(
+          `Ripristinata "${externalName}" (${externalFiles.length} file): pronta per "Carica su GitHub"!`
+        );
+        return;
+      }
+
+      void handleLoadSelfSource(false);
+      return;
+    }
+
+    if (uploadPickerTimerRef.current !== null) {
+      window.clearTimeout(uploadPickerTimerRef.current);
+    }
+    uploadPickerTimerRef.current = window.setTimeout(() => {
+      uploadPickerTimerRef.current = null;
+      lastUploadTapRef.current = 0;
+      fileInputRef.current?.click();
+    }, 260);
+  };
+
   const handleCopy = async (text: string, id: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -676,8 +737,9 @@ export function CodeStudioView({
 
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={handleUploadButtonTap}
               disabled={isLoadingUpload}
+              title="1 clic: scegli ZIP o file · 2 clic rapidi: carica subito il progetto in modifica (o PatchStudio) pronto per GitHub"
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors disabled:opacity-60"
             >
               <Upload className="w-3.5 h-3.5" />
@@ -744,7 +806,8 @@ export function CodeStudioView({
 
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={handleUploadButtonTap}
+                title="1 clic: scegli ZIP o file · 2 clic rapidi: carica subito il progetto in modifica (o PatchStudio) pronto per GitHub"
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
               >
                 <Upload className="w-4 h-4" />
@@ -802,6 +865,16 @@ export function CodeStudioView({
                     <Download className="w-3.5 h-3.5" />
                     <span>ZIP pulito</span>
                   </button>
+                  {onGoToGitHub && (
+                    <button
+                      type="button"
+                      onClick={() => onGoToGitHub(externalName, externalFiles, false)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 transition-opacity"
+                    >
+                      <Github className="w-3.5 h-3.5" />
+                      <span>Carica su GitHub</span>
+                    </button>
+                  )}
                   {(report.stats.noiseFiles > 0 || report.stats.duplicateFiles > 0) && (
                     <button
                       type="button"

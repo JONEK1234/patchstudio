@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Copy,
   Loader2,
+  Maximize2,
   Monitor,
   MousePointerClick,
   RefreshCw,
@@ -24,6 +25,10 @@ import {
   isReactViteProject,
 } from '../utils/bundler';
 import {
+  buildIphoneDownloadBridgeScript,
+  loadProjectIframeStorage,
+} from '../utils/iphoneDownload';
+import {
   buildClientAssetScript,
   prepareFilesForServerBundle,
   PREVIEW_ASSETS_PLACEHOLDER,
@@ -35,6 +40,7 @@ import {
 } from '../utils/visualEditEngine';
 
 interface PreviewPaneProps {
+  projectId?: string;
   projectName: string;
   files: ProjectFile[];
   refreshKey: number;
@@ -44,6 +50,8 @@ interface PreviewPaneProps {
   onClearLogs: () => void;
   onSendErrorToPrompt: (errorText: string) => void;
   onUploadFiles: (fileList: FileList) => void;
+  onOpenHtmlFullscreen?: (fileList: FileList) => void;
+  onOpenFullscreen?: (liveHtml?: string) => void;
   activeFilePath?: string;
   onVisualTextEdit?: (payload: VisualTextEditPayload) => void;
   onVisualImageReplace?: (payload: VisualImageEditPayload, file: File) => void;
@@ -65,6 +73,7 @@ interface BundleResponse {
 }
 
 export function PreviewPane({
+  projectId,
   projectName,
   files,
   refreshKey,
@@ -74,6 +83,8 @@ export function PreviewPane({
   onClearLogs,
   onSendErrorToPrompt,
   onUploadFiles,
+  onOpenHtmlFullscreen,
+  onOpenFullscreen,
   activeFilePath,
   onVisualTextEdit,
   onVisualImageReplace,
@@ -197,7 +208,11 @@ export function PreviewPane({
           if (data.ok && data.html) {
             const clientAssetScript = buildClientAssetScript(files);
             const visualEditorScript = buildVisualEditorScript();
-            const combinedScripts = `${clientAssetScript}\n${visualEditorScript}`;
+            const iphoneBridgeScript = buildIphoneDownloadBridgeScript({
+              hosted: true,
+              persistedStorage: projectId ? loadProjectIframeStorage(projectId) : {},
+            });
+            const combinedScripts = `${iphoneBridgeScript}\n${clientAssetScript}\n${visualEditorScript}`;
             const hydratedHtml = data.html.includes(PREVIEW_ASSETS_PLACEHOLDER)
               ? data.html.replace(PREVIEW_ASSETS_PLACEHOLDER, combinedScripts)
               : data.html.replace(/<\/head>/i, `${combinedScripts}\n</head>`);
@@ -244,8 +259,13 @@ export function PreviewPane({
     if (isReactVite) {
       return buildVitePreviewFallback(files, projectName);
     }
-    return buildSingleFileHtml(files, { forPreview: true, titleFallback: projectName });
-  }, [files, projectName, hasFiles, isReactVite]);
+    const persistedStorage = projectId ? loadProjectIframeStorage(projectId) : {};
+    return buildSingleFileHtml(files, {
+      forPreview: true,
+      titleFallback: projectName,
+      persistedStorage,
+    });
+  }, [files, projectName, hasFiles, isReactVite, projectId]);
 
   const liveSrcDoc = isReactVite
     ? reactViewMode === 'live'
@@ -283,13 +303,17 @@ export function PreviewPane({
       visualEditDirtyRef.current = false;
       setEditMode(true);
     } else {
-      const wasDirty = visualEditDirtyRef.current;
-      visualEditDirtyRef.current = false;
-      setEditMode(false);
-      setFrozenSrcDoc(null);
-      if (isReactVite && wasDirty) {
-        setBundleSyncTick((t) => t + 1);
-      }
+      // Flush any still-focused text/input edit inside the iframe before clearing frozenSrcDoc
+      sendEditModeToIframe(false);
+      window.setTimeout(() => {
+        const wasDirty = visualEditDirtyRef.current;
+        visualEditDirtyRef.current = false;
+        setEditMode(false);
+        setFrozenSrcDoc(null);
+        if (isReactVite && wasDirty) {
+          setBundleSyncTick((t) => t + 1);
+        }
+      }, 60);
     }
   };
 
@@ -299,9 +323,14 @@ export function PreviewPane({
         source?: string;
         level?: 'log' | 'warn' | 'error';
         message?: string;
-        kind?: 'ready' | 'text' | 'image-click';
+        kind?: 'ready' | 'text' | 'input-value' | 'image-click';
         oldText?: string;
         newText?: string;
+        isInputField?: boolean;
+        inputName?: string;
+        inputPlaceholder?: string;
+        inputType?: string;
+        inputAttrValue?: string;
         tagName?: string;
         id?: string;
         className?: string;
@@ -322,12 +351,21 @@ export function PreviewPane({
           sendEditModeToIframe(editModeRef.current);
           return;
         }
-        if (data.kind === 'text' && typeof data.oldText === 'string' && typeof data.newText === 'string') {
+        if (
+          (data.kind === 'text' || data.kind === 'input-value') &&
+          typeof data.oldText === 'string' &&
+          typeof data.newText === 'string'
+        ) {
           visualEditDirtyRef.current = true;
           setEditCount((c) => c + 1);
           onVisualTextEdit?.({
             oldText: data.oldText,
             newText: data.newText,
+            isInputField: data.kind === 'input-value' || Boolean(data.isInputField),
+            inputName: data.inputName,
+            inputPlaceholder: data.inputPlaceholder,
+            inputType: data.inputType,
+            inputAttrValue: data.inputAttrValue,
             tagName: data.tagName,
             id: data.id,
             className: data.className,
@@ -412,21 +450,40 @@ export function PreviewPane({
           <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
             Scrivi cosa vuoi creare nella chat a sinistra, incolla la risposta di Gemini e la vedrai subito dal vivo. Oppure carica file HTML, pagine offline MHTML/MHT o un progetto ZIP.
           </p>
-          <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-white dark:bg-[#171C25] border border-slate-200 dark:border-[#2A3242] text-slate-800 dark:text-slate-100 hover:border-blue-500 cursor-pointer transition-colors">
-            <Upload className="w-4 h-4 text-blue-500" />
-            <span>Carica file, MHTML o ZIP</span>
-            <input
-              type="file"
-              multiple
-              onChange={(e) => {
-                if (e.target.files && e.target.files.length > 0) {
-                  onUploadFiles(e.target.files);
-                }
-                e.target.value = '';
-              }}
-              className="hidden"
-            />
-          </label>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5">
+            <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-white dark:bg-[#171C25] border border-slate-200 dark:border-[#2A3242] text-slate-800 dark:text-slate-100 hover:border-blue-500 cursor-pointer transition-colors">
+              <Upload className="w-4 h-4 text-blue-500" />
+              <span>Carica file, MHTML o ZIP</span>
+              <input
+                type="file"
+                multiple
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    onUploadFiles(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+                className="hidden"
+              />
+            </label>
+            {onOpenHtmlFullscreen && (
+              <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white cursor-pointer transition-colors">
+                <Maximize2 className="w-4 h-4" />
+                <span>Apri HTML a schermo intero</span>
+                <input
+                  type="file"
+                  accept=".html,.htm,.mhtml,.mht,.zip,text/html,application/zip"
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files.length > 0) {
+                      onOpenHtmlFullscreen(e.target.files);
+                    }
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+              </label>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -522,6 +579,19 @@ export function PreviewPane({
             </span>
             {consoleOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
           </button>
+
+          {onOpenFullscreen && (
+            <button
+              type="button"
+              onClick={() => onOpenFullscreen(isReactVite && reactViewMode === 'live' ? liveSrcDoc : undefined)}
+              title="Apri a schermo intero (perfetto su iPhone)"
+              aria-label="Apri a schermo intero"
+              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1F29] transition-colors"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Intero</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -747,7 +817,7 @@ export function PreviewPane({
               key={`${refreshKey}_${reactViewMode}_${isReactVite ? 'r' : 'v'}`}
               title={`Anteprima live di ${projectName}`}
               srcDoc={activeSrcDoc}
-              sandbox="allow-scripts allow-forms allow-modals allow-downloads"
+              sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox"
               onLoad={() => sendEditModeToIframe(editModeRef.current && canVisualEdit)}
               className="block w-full h-full border-0 bg-white"
             />

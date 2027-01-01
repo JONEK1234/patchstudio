@@ -560,6 +560,7 @@ const SELF_SOURCE_ROOT_FILES = new Set([
   'metadata.json',
   'server.ts',
   '.env.example',
+  'VERCEL_FIX_OK.md',
 ]);
 const SELF_SOURCE_DIRS = ['src', 'server', 'api'];
 const SELF_SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|css|html|json|md|svg)$/i;
@@ -641,6 +642,20 @@ app.get('/api/self/source', async (_req, res) => {
 
 async function startServer() {
   const port = Number(process.env['PORT'] || 3000);
+
+  // Ensure compliant PWA headers on both dev and Node production server
+  app.use((req, res, next) => {
+    if (req.path === '/sw.js') {
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+      res.setHeader('Service-Worker-Allowed', '/');
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    } else if (req.path === '/manifest.json') {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    }
+    next();
+  });
+
   if (process.env['NODE_ENV'] !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },

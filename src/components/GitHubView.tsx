@@ -2,33 +2,44 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  ClipboardPaste,
+  Copy,
   ExternalLink,
   GitBranch,
   Github,
+  KeyRound,
+  Lock,
   LogOut,
+  ShieldCheck,
   Upload,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { GitHubConfig, GitHubRepoSummary, GitHubUser, Project } from '../types';
-import { DEFAULT_CF2_SEED, decodeCf2 } from '../utils/cf2Decoder';
+import { DEFAULT_CF2_SEED, decodeCf2, encodeCf2 } from '../utils/cf2Decoder';
+import { buildCf2ProjectIntegration } from '../utils/cf2Template';
 import {
   clearGitHubToken,
   createGitHubRepo,
+  getGitHubRepo,
   listUserRepos,
   loadGitHubToken,
   loadTokenFromBrowserVault,
   pushFilesToGitHub,
   saveGitHubToken,
-  storeTokenInBrowserVault,
   verifyGitHubToken,
 } from '../utils/githubSync';
 
 interface GitHubViewProps {
   project: Project;
   onUpdateGitHubConfig: (config: GitHubConfig) => void;
+  onApplyProjectFiles?: (files: Array<{ path: string; content: string }>, label: string) => void;
 }
 
-export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
+export function GitHubView({
+  project,
+  onUpdateGitHubConfig,
+  onApplyProjectFiles,
+}: GitHubViewProps) {
   const [authMode, setAuthMode] = useState<'none' | 'oauth' | 'token'>('none');
   const [oauthConfigured, setOauthConfigured] = useState<boolean>(false);
   const [checkingStatus, setCheckingStatus] = useState<boolean>(true);
@@ -47,17 +58,26 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
   const [repos, setRepos] = useState<GitHubRepoSummary[]>([]);
   const [config, setConfig] = useState<GitHubConfig>(safeGithub);
 
-  // Offline/standalone token fallback (prefilled value treated as real user input)
-  const INITIAL_TOKEN_VALUE = 'CF2~AB404644~04B8::47114|26230|x302|44130|87168|x361|22250|76055|68143|75243|52075|x131|46195|x482|25241|17207|46245|49101|x414|79033|96195|x296|66082|44045|x224|77130|51038|39046|x350|19112|x757|39237|x133|55117|x291|21089|x898|75054|32171|x581|86132|x534|57048|12049|x710|21060|43030|x136|82027|68163|11160|28033|12163|76216|92093|x593|25050';
+  // Offline/standalone token fallback
+  const DEFAULT_TOKEN_EXAMPLE = '123';
   const [showTokenFallback, setShowTokenFallback] = useState(false);
   const [tokenAccountLabel, setTokenAccountLabel] = useState('PatchStudio GitHub');
-  const [tokenInput, setTokenInput] = useState(INITIAL_TOKEN_VALUE);
+  const [tokenInput, setTokenInput] = useState(DEFAULT_TOKEN_EXAMPLE);
   const [activeToken, setActiveToken] = useState('');
   const [rememberToken, setRememberToken] = useState(true);
   const [browserSaveMsg, setBrowserSaveMsg] = useState<string | null>(null);
   const [cf2DecodedMsg, setCf2DecodedMsg] = useState<string | null>(null);
   const [cf2Key, setCf2Key] = useState('');
   const [cf2Error, setCf2Error] = useState<string | null>(null);
+  const [showCf2Tool, setShowCf2Tool] = useState(false);
+  const [cf2PlainInput, setCf2PlainInput] = useState('');
+  const [cf2Output, setCf2Output] = useState('');
+  const [cf2CopiedMsg, setCf2CopiedMsg] = useState<string | null>(null);
+  const [isConnectingClipboard, setIsConnectingClipboard] = useState(false);
+  const [injectCf2Input, setInjectCf2Input] = useState('');
+  const [injectCf2Seed, setInjectCf2Seed] = useState('');
+  const [injectCf2Msg, setInjectCf2Msg] = useState<string | null>(null);
+  const [injectCf2Error, setInjectCf2Error] = useState<string | null>(null);
 
   const [pushing, setPushing] = useState(false);
   const [progressMsg, setProgressMsg] = useState('');
@@ -281,6 +301,57 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
     return false;
   };
 
+  const handlePasteAndConnect = async () => {
+    setError(null);
+    setCf2Error(null);
+    setCf2CopiedMsg(null);
+    setIsConnectingClipboard(true);
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+        setShowTokenFallback(true);
+        setError('Incolla il token o la stringa CF2~ nel campo qui sotto.');
+        return;
+      }
+      const clipText = (await navigator.clipboard.readText()).trim();
+      if (!clipText) {
+        setShowTokenFallback(true);
+        setError('Appunti vuoti: copia prima il token o la stringa CF2~.');
+        return;
+      }
+      setShowTokenFallback(true);
+      setTokenInput(clipText);
+      await connectWithToken(clipText, rememberToken);
+    } catch {
+      setShowTokenFallback(true);
+      setError('Accesso agli appunti negato dal browser: incolla nel campo qui sotto.');
+    } finally {
+      if (isMountedRef.current) setIsConnectingClipboard(false);
+    }
+  };
+
+  const handleGenerateCf2 = async (sourceText: string, copyNow = true) => {
+    const usedKey = cf2Key.trim() || DEFAULT_CF2_SEED;
+    const encoded = encodeCf2(sourceText, usedKey);
+    if (!encoded.ok) {
+      setCf2Error(encoded.reason || 'Impossibile cifrare in CF2~.');
+      setCf2CopiedMsg(null);
+      return;
+    }
+    setCf2Error(null);
+    setCf2Output(encoded.value);
+    if (copyNow) {
+      try {
+        await navigator.clipboard.writeText(encoded.value);
+        setCf2CopiedMsg('Stringa CF2~ copiata negli appunti!');
+        window.setTimeout(() => {
+          if (isMountedRef.current) setCf2CopiedMsg(null);
+        }, 2600);
+      } catch {
+        setCf2CopiedMsg('Stringa CF2~ pronta qui sotto: seleziona e copia.');
+      }
+    }
+  };
+
   const handleTokenInputChange = (raw: string) => {
     const trimmed = raw.trim();
     if (trimmed.startsWith('CF2~') && trimmed.includes('::')) {
@@ -299,8 +370,8 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
     silentOnNetworkError = false
   ): Promise<boolean> {
     let cleaned = token.trim();
-    if (!cleaned) {
-      setError('Inserisci il tuo token GitHub o una stringa CF2~.');
+    if (!cleaned || cleaned === DEFAULT_TOKEN_EXAMPLE) {
+      setError('Sostituisci l\'esempio "123" con il tuo token GitHub o una stringa CF2~.');
       return false;
     }
     if (cleaned.startsWith('CF2~')) {
@@ -382,6 +453,21 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
       return;
     }
 
+    // Pre-flight check so users get a clear filename instead of a cryptic GitHub 422 Push Protection error
+    const secretRe =
+      /(?:ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|sk-[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16})/;
+    const flaggedFiles = project.files
+      .filter((f) => !f.isBinary && secretRe.test(f.content))
+      .map((f) => f.path);
+    if (flaggedFiles.length > 0) {
+      setError(
+        `GitHub blocca il caricamento (422 Secret detected) perché nei file è presente un token o una chiave segreta scritta in chiaro: ${flaggedFiles
+          .slice(0, 3)
+          .join(', ')}. Rimuovila dal file (oppure premi "Carica questa app" in Studio Codice per ripartire dalla copia pulita) e riprova.`
+      );
+      return;
+    }
+
     setPushing(true);
     setError(null);
     setSuccessInfo(null);
@@ -441,9 +527,17 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
         });
       } else {
         let targetOwner = config.owner.trim() || user.login;
+        let targetRepo = repoName;
         let targetBranch = config.branch.trim() || 'main';
-        const exists = repos.find((r) => r.name.toLowerCase() === repoName.toLowerCase());
-        if (!exists) {
+        const existingLocal = repos.find((r) => r.name.toLowerCase() === repoName.toLowerCase());
+        const existingRepo =
+          existingLocal || (await getGitHubRepo(activeToken, targetOwner, repoName));
+
+        if (existingRepo) {
+          targetOwner = existingRepo.owner.login;
+          targetRepo = existingRepo.name;
+          targetBranch = existingRepo.default_branch || targetBranch;
+        } else {
           setProgressMsg('Creo il nuovo repository su GitHub...');
           const created = await createGitHubRepo(
             activeToken,
@@ -452,6 +546,7 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
             config.isPrivate
           );
           targetOwner = created.owner.login;
+          targetRepo = created.name;
           targetBranch = created.default_branch || 'main';
           setRepos((prev) => [created, ...prev]);
         }
@@ -459,7 +554,7 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
         const result = await pushFilesToGitHub({
           token: activeToken,
           owner: targetOwner,
-          repo: repoName,
+          repo: targetRepo,
           branch: targetBranch,
           commitMessage: config.commitMessage || 'Pubblicazione da PatchStudio',
           files: project.files,
@@ -528,27 +623,38 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
                     {user.login}
                   </span>
                   {authMode === 'token' && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const nextRemember = !rememberToken;
-                        setRememberToken(nextRemember);
-                        saveGitHubToken(activeToken, nextRemember);
-                        setBrowserSaveMsg(
-                          nextRemember
-                            ? 'Token memorizzato in questo browser per questo link.'
-                            : null
-                        );
-                      }}
-                      title="Clicca per cambiare salvataggio nel browser"
-                      className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors ${
-                        rememberToken
-                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
-                          : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'
-                      }`}
-                    >
-                      {rememberToken ? 'Salvato nel browser' : 'Salva nel browser'}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleGenerateCf2(activeToken, true)}
+                        title="Copia una versione cifrata CF2~ del tuo token"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-slate-100 dark:bg-[#1C222D] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#2C3444] hover:bg-slate-200 dark:hover:bg-[#252D3B]"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>Copia CF2~</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const nextRemember = !rememberToken;
+                          setRememberToken(nextRemember);
+                          saveGitHubToken(activeToken, nextRemember);
+                          setBrowserSaveMsg(
+                            nextRemember
+                              ? 'Token memorizzato in questo browser per questo link.'
+                              : null
+                          );
+                        }}
+                        title="Clicca per cambiare salvataggio nel browser"
+                        className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                          rememberToken
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+                            : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'
+                        }`}
+                      >
+                        {rememberToken ? 'Salvato nel browser' : 'Salva nel browser'}
+                      </button>
+                    </>
                   )}
                 </div>
                 <button
@@ -598,20 +704,101 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
                     </div>
                   )}
 
-                  {/* Collapsible offline token fallback */}
-                  <div className="pt-1 border-t border-slate-200 dark:border-[#232833]">
-                    <button
-                      type="button"
-                      onClick={() => setShowTokenFallback((v) => !v)}
-                      className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-                    >
-                      <span>Oppure accedi con un token personale (file HTML offline)</span>
-                      {showTokenFallback ? (
-                        <ChevronUp className="w-3.5 h-3.5" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      )}
-                    </button>
+                  {/* 1-second quick paste & CF2~ decrypt bar */}
+                  <div className="pt-2 border-t border-slate-200 dark:border-[#232833] space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowTokenFallback((v) => !v)}
+                        className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-medium"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-blue-500" />
+                        <span>Token personale o stringa cifrata CF2~</span>
+                        {showTokenFallback ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handlePasteAndConnect()}
+                          disabled={isConnectingClipboard}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white whitespace-nowrap transition-colors"
+                        >
+                          <ClipboardPaste className="w-3.5 h-3.5" />
+                          <span>{isConnectingClipboard ? 'Collego...' : 'Incolla & Collega'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowCf2Tool((v) => !v)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-[#1B212C] hover:bg-slate-200 dark:hover:bg-[#252C3B] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#2B3344]"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Cifra CF2~</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {cf2CopiedMsg && (
+                      <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                        {cf2CopiedMsg}
+                      </p>
+                    )}
+
+                    {showCf2Tool && (
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#171B24] border border-slate-200 dark:border-[#2A3140] space-y-2.5">
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                          Cifra un token in formato <code className="font-mono">CF2~</code> per riutilizzarlo in 1 clic con <strong>Incolla &amp; Collega</strong> senza tenerlo in chiaro.
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-[1fr_180px_auto] gap-2">
+                          <input
+                            type="password"
+                            value={cf2PlainInput}
+                            onChange={(e) => setCf2PlainInput(e.target.value)}
+                            placeholder="Incolla token da cifrare (ghp_...)"
+                            autoComplete="off"
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-mono bg-white dark:bg-[#11151C] border border-slate-200 dark:border-[#2C3444] text-slate-900 dark:text-white"
+                          />
+                          <input
+                            type="password"
+                            value={cf2Key}
+                            onChange={(e) => setCf2Key(e.target.value)}
+                            placeholder={`Seed (vuoto = ${DEFAULT_CF2_SEED})`}
+                            autoComplete="off"
+                            className="px-2.5 py-1.5 rounded-lg text-xs bg-white dark:bg-[#11151C] border border-slate-200 dark:border-[#2C3444] text-slate-900 dark:text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleGenerateCf2(cf2PlainInput, true)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 whitespace-nowrap"
+                          >
+                            Cifra e copia
+                          </button>
+                        </div>
+                        {cf2Output && (
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              readOnly
+                              value={cf2Output}
+                              onFocus={(e) => e.target.select()}
+                              aria-label="Output stringa CF2~"
+                              className="flex-1 px-2.5 py-1.5 rounded-lg text-[11px] font-mono bg-white dark:bg-[#11151C] border border-emerald-300 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleGenerateCf2(cf2PlainInput || activeToken, true)}
+                              className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-emerald-600 hover:bg-emerald-500 text-white whitespace-nowrap"
+                            >
+                              Copia
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {showTokenFallback && (
                       <form
@@ -620,7 +807,7 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
                           e.preventDefault();
                           void connectWithToken(tokenInput, rememberToken);
                         }}
-                        className="mt-3 space-y-2.5"
+                        className="mt-2 space-y-2.5"
                       >
                         <div className="grid grid-cols-1 sm:grid-cols-[180px_1fr_auto] gap-2">
                           <input
@@ -642,8 +829,13 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
                             spellCheck={false}
                             autoCapitalize="off"
                             autoCorrect="off"
+                            onFocus={(e) => {
+                              if (tokenInput === DEFAULT_TOKEN_EXAMPLE) {
+                                e.target.select();
+                              }
+                            }}
                             onChange={(e) => handleTokenInputChange(e.target.value)}
-                            placeholder="ghp_... (permesso repo)"
+                            placeholder="ghp_... oppure CF2~..."
                             autoComplete="new-password"
                             aria-label="Token personale GitHub"
                             className="px-3 py-2 rounded-lg text-xs font-mono bg-slate-50 dark:bg-[#181C24] border border-slate-200 dark:border-[#2A3140] text-slate-900 dark:text-white"
@@ -671,9 +863,6 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
                               <input
                                 type="password"
                                 value={cf2Key}
-                                spellCheck={false}
-                                autoCapitalize="off"
-                                autoCorrect="off"
                                 onChange={(e) => {
                                   const nextKey = e.target.value;
                                   setCf2Key(nextKey);
@@ -702,11 +891,8 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
                             onChange={(e) => setRememberToken(e.target.checked)}
                             className="accent-blue-600"
                           />
-                          <span>Ricorda e salva nel browser (gestore password + memoria locale)</span>
+                          <span>Ricorda in questo browser (resta collegato su questo link)</span>
                         </label>
-                        <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                          Sullo <strong>stesso link</strong> il token resta salvato anche se cambi account Google. Se <strong>remixi</strong> l&apos;app il link cambia e per sicurezza il browser isola i dati tra link diversi: usa lo stesso link fisso per ritrovarlo sempre subito.
-                        </p>
                       </form>
                     )}
                   </div>
@@ -715,9 +901,9 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
             </div>
           )}
 
-          {user && browserSaveMsg && (
+          {user && (browserSaveMsg || cf2CopiedMsg) && (
             <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
-              {browserSaveMsg}
+              {cf2CopiedMsg || browserSaveMsg}
             </p>
           )}
         </div>
@@ -757,27 +943,35 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
             {repos.length > 0 && (
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Oppure aggiorna:
+                  Scegli una repository esistente:
                 </span>
-                {repos.slice(0, 4).map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() => {
-                      const next = {
-                        ...config,
-                        owner: r.owner.login,
-                        repo: r.name,
-                        branch: r.default_branch || 'main',
-                      };
-                      setConfig(next);
-                      onUpdateGitHubConfig(next);
-                    }}
-                    className="px-2.5 py-1 rounded-md text-[11px] font-mono bg-slate-100 dark:bg-[#1B212C] hover:bg-slate-200 dark:hover:bg-[#252C3B] text-slate-700 dark:text-slate-200"
-                  >
-                    {r.name}
-                  </button>
-                ))}
+                {repos.slice(0, 10).map((r) => {
+                  const isSelected =
+                    config.repo.trim().toLowerCase() === r.name.toLowerCase();
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => {
+                        const next = {
+                          ...config,
+                          owner: r.owner.login,
+                          repo: r.name,
+                          branch: r.default_branch || 'main',
+                        };
+                        setConfig(next);
+                        onUpdateGitHubConfig(next);
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors ${
+                        isSelected
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-slate-100 dark:bg-[#1B212C] hover:bg-slate-200 dark:hover:bg-[#252C3B] text-slate-700 dark:text-slate-200 border-transparent'
+                      }`}
+                    >
+                      {r.name}
+                    </button>
+                  );
+                })}
               </div>
             )}
 
@@ -887,6 +1081,135 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
               </div>
             </div>
           )}
+        </div>
+
+        {/* Step 3: One-click CF2~ runtime decoder injector (never writes plaintext token into code) */}
+        <div className="p-6 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#242A36] space-y-4">
+          <div className="flex items-start justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2.5">
+              <ShieldCheck className="w-5 h-5 text-emerald-500 shrink-0" />
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  3. Inserisci token cifrato CF2~ nel progetto
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Aggiunge il decoder automatico e lascia nel codice <strong>solo la stringa cifrata</strong> — mai il token in chiaro, così GitHub non blocca il caricamento.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_190px] gap-2">
+            <input
+              type="password"
+              value={injectCf2Input || cf2Output}
+              onChange={(e) => {
+                setInjectCf2Input(e.target.value);
+                setInjectCf2Error(null);
+                setInjectCf2Msg(null);
+              }}
+              placeholder="Incolla CF2~... (se incolli ghp_... lo cifra prima da solo)"
+              autoComplete="off"
+              spellCheck={false}
+              className="px-3 py-2 rounded-xl text-xs font-mono bg-slate-50 dark:bg-[#181C24] border border-slate-200 dark:border-[#2A3140] text-slate-900 dark:text-white"
+            />
+            <input
+              type="password"
+              value={injectCf2Seed}
+              onChange={(e) => {
+                setInjectCf2Seed(e.target.value);
+                setInjectCf2Error(null);
+                setInjectCf2Msg(null);
+              }}
+              placeholder={`Seed (vuoto = ${DEFAULT_CF2_SEED})`}
+              autoComplete="off"
+              className="px-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-[#181C24] border border-slate-200 dark:border-[#2A3140] text-slate-900 dark:text-white"
+            />
+          </div>
+
+          {injectCf2Error && (
+            <p className="text-xs text-rose-600 dark:text-rose-400">{injectCf2Error}</p>
+          )}
+          {injectCf2Msg && (
+            <p className="text-xs text-emerald-600 dark:text-emerald-400">{injectCf2Msg}</p>
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                setInjectCf2Error(null);
+                setInjectCf2Msg(null);
+                let source = (injectCf2Input || cf2Output).trim();
+                if (!source && navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+                  try {
+                    source = (await navigator.clipboard.readText()).trim();
+                    if (source) setInjectCf2Input(source);
+                  } catch {
+                    // keep empty and show clear message below
+                  }
+                }
+                const built = buildCf2ProjectIntegration({
+                  rawInput: source,
+                  seedText: injectCf2Seed,
+                  projectFiles: project.files,
+                });
+                if (!built.ok || !built.files) {
+                  setInjectCf2Error(built.error || 'Impossibile creare i file CF2~.');
+                  return;
+                }
+                if (built.cf2Payload) {
+                  setInjectCf2Input(built.cf2Payload);
+                }
+                if (onApplyProjectFiles) {
+                  onApplyProjectFiles(
+                    built.files,
+                    built.wasAutoEncrypted
+                      ? 'Token cifrato in CF2~ e decoder aggiunto al progetto'
+                      : 'Decoder CF2~ e configurazione cifrata aggiunti al progetto'
+                  );
+                }
+                setInjectCf2Msg(
+                  `${built.summary} ${built.wasAutoEncrypted ? '(Valore incollato cifrato automaticamente prima di scrivere i file.)' : ''}`
+                );
+              }}
+              className="flex-1 min-w-[200px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>Inserisci decoder CF2~ nel progetto</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={async () => {
+                setInjectCf2Error(null);
+                setInjectCf2Msg(null);
+                const source = (injectCf2Input || cf2Output).trim();
+                const built = buildCf2ProjectIntegration({
+                  rawInput: source,
+                  seedText: injectCf2Seed,
+                  projectFiles: project.files,
+                });
+                if (!built.ok || !built.files) {
+                  setInjectCf2Error(built.error || 'Impossibile generare il codice CF2~.');
+                  return;
+                }
+                const bundleText = built.files
+                  .map((f) => `FILE: ${f.path}\n\`\`\`${f.path.endsWith('.ts') ? 'ts' : 'js'}\n${f.content.trim()}\n\`\`\``)
+                  .join('\n\n');
+                try {
+                  await navigator.clipboard.writeText(bundleText);
+                  setInjectCf2Msg('Codice decoder CF2~ copiato (solo stringa cifrata, zero token in chiaro)!');
+                } catch {
+                  setInjectCf2Error('Copia non riuscita: usa "Inserisci decoder CF2~ nel progetto".');
+                }
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-medium bg-slate-100 dark:bg-[#1B212C] hover:bg-slate-200 dark:hover:bg-[#252C3B] text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-[#2C3444]"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copia codice</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

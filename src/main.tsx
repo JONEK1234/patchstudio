@@ -50,3 +50,31 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </AppErrorBoundary>
 );
+
+// Register offline-first Service Worker (safe on HTTPS & localhost; skips file://, data:, about:)
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  const isLocalhost =
+    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+  const canRegisterSw =
+    window.location.protocol === 'https:' ||
+    (window.location.protocol === 'http:' && isLocalhost);
+
+  if (canRegisterSw) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker
+        .register('/sw.js', { scope: '/' })
+        .then((reg) => {
+          reg.update().catch(() => {});
+        })
+        .catch(() => {
+          // Silently ignore in restricted preview sandboxes
+        });
+
+      // Ask browser not to evict IndexedDB / offline caches on iOS & Android
+      if (navigator.storage && typeof navigator.storage.persist === 'function') {
+        navigator.storage.persist().catch(() => {});
+      }
+    });
+  }
+}
+

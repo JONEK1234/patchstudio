@@ -353,10 +353,20 @@ export function triggerFileDownload(
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
+  link.rel = 'noopener';
+  link.setAttribute('data-ps-native-dl', '1');
+  link.style.display = 'none';
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // Keep blob URL alive longer so iOS Safari completes async download writes reliably
+  setTimeout(() => {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }, 30_000);
 }
 
 export function exportWorkspaceJson(projects: Project[]): void {

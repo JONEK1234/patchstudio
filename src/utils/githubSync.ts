@@ -32,16 +32,6 @@ export function saveGitHubToken(token: string, remember: boolean): void {
   }
 }
 
-function canUseCredentialApi(): boolean {
-  if (typeof window === 'undefined' || !window.isSecureContext) return false;
-  try {
-    // Avoid calling Credential Management API inside sandboxed/cross-origin iframes
-    return window.self === window.top && typeof navigator !== 'undefined' && Boolean(navigator.credentials);
-  } catch {
-    return false;
-  }
-}
-
 export function clearGitHubToken(): void {
   try {
     sessionStorage.removeItem(GH_TOKEN_SESSION_KEY);
@@ -49,54 +39,17 @@ export function clearGitHubToken(): void {
   } catch {
     // ignore
   }
-  if (!canUseCredentialApi()) return;
-  try {
-    const p = navigator.credentials.preventSilentAccess?.();
-    if (p && typeof p.catch === 'function') {
-      p.catch(() => {});
-    }
-  } catch {
-    // ignore unsupported browser API
-  }
 }
-
-interface BrowserPasswordCredentialData {
-  id: string;
-  password: string;
-  name?: string;
-}
-
-type BrowserPasswordCredentialCtor = new (
-  data: BrowserPasswordCredentialData
-) => Credential;
 
 /**
- * Optionally saves the GitHub token in the browser's native password manager
- * when running in a top-level secure context (never throws inside iframes).
+ * Disabled native Credential Management calls to prevent mobile browser/WebView
+ * freezes and crashes on top-level HTTPS deployments (token stays in local/session storage).
  */
 export async function storeTokenInBrowserVault(
-  accountLabel: string,
-  token: string
+  _accountLabel: string,
+  _token: string
 ): Promise<boolean> {
-  const trimmed = token.trim();
-  if (!trimmed || !canUseCredentialApi() || !navigator.credentials.store) {
-    return false;
-  }
-  try {
-    const win = window as unknown as {
-      PasswordCredential?: BrowserPasswordCredentialCtor;
-    };
-    if (!win.PasswordCredential) return false;
-    const cred = new win.PasswordCredential({
-      id: accountLabel.trim() || 'PatchStudio GitHub',
-      name: 'PatchStudio GitHub',
-      password: trimmed,
-    });
-    await navigator.credentials.store(cred);
-    return true;
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 /**
@@ -141,6 +94,21 @@ export async function listUserRepos(token: string): Promise<GitHubRepoSummary[]>
   return ghFetch<GitHubRepoSummary[]>(token, '/user/repos?per_page=60&sort=updated&affiliation=owner');
 }
 
+export async function getGitHubRepo(
+  token: string,
+  owner: string,
+  repo: string
+): Promise<GitHubRepoSummary | null> {
+  try {
+    return await ghFetch<GitHubRepoSummary>(
+      token,
+      `/repos/${encodeURIComponent(owner.trim())}/${encodeURIComponent(repo.trim())}`
+    );
+  } catch {
+    return null;
+  }
+}
+
 export async function createGitHubRepo(
   token: string,
   name: string,
@@ -160,9 +128,10 @@ export async function createGitHubRepo(
 
 function utf8ToBase64(text: string): string {
   const bytes = new TextEncoder().encode(text);
+  const chunkSize = 0x2000;
   let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary);
 }
@@ -264,28 +233,37 @@ export async function pushFilesToGitHub(options: {
   }
 
   onProgress?.(`Caricamento ${filesToPush.length} file su GitHub...`);
-  const treeItems = await Promise.all(
-    filesToPush.map(async (file) => {
-      const contentBase64 = file.isBinary
-        ? extractRawBase64(file.content)
-        : utf8ToBase64(file.content);
+  const treeItems: Array<{ path: string; mode: '100644'; type: 'blob'; sha: string }> = [];
+  const BATCH_SIZE = 6;
+  for (let i = 0; i < filesToPush.length; i += BATCH_SIZE) {
+    const batch = filesToPush.slice(i, i + BATCH_SIZE);
+    const batchResults = await Promise.all(
+      batch.map(async (file) => {
+        const contentBase64 = file.isBinary
+          ? extractRawBase64(file.content)
+          : utf8ToBase64(file.content);
 
-      const blob = await ghFetch<{ sha: string }>(token, `${repoPath}/git/blobs`, {
-        method: 'POST',
-        body: JSON.stringify({
-          content: contentBase64,
-          encoding: 'base64',
-        }),
-      });
+        const blob = await ghFetch<{ sha: string }>(token, `${repoPath}/git/blobs`, {
+          method: 'POST',
+          body: JSON.stringify({
+            content: contentBase64,
+            encoding: 'base64',
+          }),
+        });
 
-      return {
-        path: file.path,
-        mode: '100644' as const,
-        type: 'blob' as const,
-        sha: blob.sha,
-      };
-    })
-  );
+        return {
+          path: file.path,
+          mode: '100644' as const,
+          type: 'blob' as const,
+          sha: blob.sha,
+        };
+      })
+    );
+    treeItems.push(...batchResults);
+    onProgress?.(
+      `Caricamento file ${Math.min(i + BATCH_SIZE, filesToPush.length)}/${filesToPush.length} su GitHub...`
+    );
+  }
 
   onProgress?.('Creazione albero e commit...');
   const newTree = await ghFetch<{ sha: string }>(token, `${repoPath}/git/trees`, {

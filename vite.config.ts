@@ -27,6 +27,43 @@ export default defineConfig(() => {
           }
         },
       },
+      // Stamps all built hashed JS/CSS/font/image files into dist/sw.js so opening
+      // the app URL completely offline (including iPhone Home Screen) always works.
+      {
+        name: 'inject-sw-precache',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const distDir = path.resolve(__dirname, 'dist');
+          const swPath = path.resolve(distDir, 'sw.js');
+          if (!fs.existsSync(swPath)) return;
+
+          const collected: string[] = [];
+          const walk = (dir: string) => {
+            for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+              const full = path.join(dir, entry.name);
+              const rel = path.relative(distDir, full).replace(/\\/g, '/');
+              if (entry.isDirectory()) {
+                if (rel === 'assets/aistudio' || rel.startsWith('assets/aistudio/')) continue;
+                walk(full);
+              } else if (entry.isFile()) {
+                if (rel === 'sw.js' || rel === 'patchstudio-standalone.html') continue;
+                if (/\.(?:js|mjs|css|html|png|jpg|jpeg|webp|svg|ico|woff|woff2|json)$/i.test(rel)) {
+                  collected.push('/' + rel);
+                }
+              }
+            }
+          };
+          walk(distDir);
+
+          const buildVersion = Date.now().toString(36);
+          const swSource = fs.readFileSync(swPath, 'utf8');
+          const updated = swSource
+            .replace("'__PS_CACHE_VERSION__'", JSON.stringify(buildVersion))
+            .replace('/* __PS_PRECACHE_ASSETS__ */ []', JSON.stringify(collected));
+          fs.writeFileSync(swPath, updated, 'utf8');
+        },
+      },
     ],
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
