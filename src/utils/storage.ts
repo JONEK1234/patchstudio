@@ -174,11 +174,51 @@ let pendingPayload: {
   onResult?: (res: SaveResult) => void;
 } | null = null;
 
+function estimateProjectsBytes(projects: Project[]): number {
+  let total = 0;
+  for (const p of projects) {
+    if (!p) continue;
+    if (Array.isArray(p.files)) {
+      for (const f of p.files) {
+        total += (f?.path?.length || 0) + (f?.content?.length || 0) + 64;
+        if (total > LS_MIRROR_MAX_BYTES) return total;
+      }
+    }
+    if (Array.isArray(p.history)) {
+      for (const h of p.history) {
+        if (!h) continue;
+        if (Array.isArray(h.snapshot)) {
+          for (const f of h.snapshot) {
+            total += (f?.path?.length || 0) + (f?.content?.length || 0) + 64;
+            if (total > LS_MIRROR_MAX_BYTES) return total;
+          }
+        }
+        if (Array.isArray(h.previousSnapshot)) {
+          for (const f of h.previousSnapshot) {
+            total += (f?.path?.length || 0) + (f?.content?.length || 0) + 64;
+            if (total > LS_MIRROR_MAX_BYTES) return total;
+          }
+        }
+      }
+    }
+    if (Array.isArray(p.messages)) {
+      for (const m of p.messages) {
+        total += (m?.text?.length || 0) + 128;
+        if (total > LS_MIRROR_MAX_BYTES) return total;
+      }
+    }
+  }
+  return total;
+}
+
 function writeToLocalStorageMirror(projects: Project[], activeId: string): boolean {
   try {
+    if (estimateProjectsBytes(projects) > LS_MIRROR_MAX_BYTES) {
+      // Skip synchronous JSON.stringify on oversized workspaces so mobile browsers never spike RAM
+      return false;
+    }
     const json = JSON.stringify(projects);
     if (json.length > LS_MIRROR_MAX_BYTES) {
-      // Keep IndexedDB as primary store for large apps (never crash on 5 MB limit)
       return false;
     }
     localStorage.setItem(PROJECTS_KEY, json);

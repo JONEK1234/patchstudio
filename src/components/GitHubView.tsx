@@ -34,9 +34,18 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
   const [checkingStatus, setCheckingStatus] = useState<boolean>(true);
   const [connectingOAuth, setConnectingOAuth] = useState<boolean>(false);
 
+  const safeGithub: GitHubConfig = project.github || {
+    owner: '',
+    repo: '',
+    branch: 'main',
+    isPrivate: false,
+    commitMessage: 'Pubblicazione da PatchStudio',
+    includeVercelJson: true,
+  };
+
   const [user, setUser] = useState<GitHubUser | null>(null);
   const [repos, setRepos] = useState<GitHubRepoSummary[]>([]);
-  const [config, setConfig] = useState<GitHubConfig>(project.github);
+  const [config, setConfig] = useState<GitHubConfig>(safeGithub);
 
   // Offline/standalone token fallback (prefilled value treated as real user input)
   const INITIAL_TOKEN_VALUE = 'CF2~AB404644~04B8::47114|26230|x302|44130|87168|x361|22250|76055|68143|75243|52075|x131|46195|x482|25241|17207|46245|49101|x414|79033|96195|x296|66082|44045|x224|77130|51038|39046|x350|19112|x757|39237|x133|55117|x291|21089|x898|75054|32171|x581|86132|x534|57048|12049|x710|21060|43030|x136|82027|68163|11160|28033|12163|76216|92093|x593|25050';
@@ -61,6 +70,9 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
 
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+  const statusAbortRef = useRef<AbortController | null>(null);
+  const configRef = useRef<GitHubConfig>(safeGithub);
 
   const stopPolling = () => {
     if (pollTimerRef.current !== null) {
@@ -70,16 +82,27 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
   };
 
   useEffect(() => {
-    setConfig(project.github);
+    const next = project.github || {
+      owner: '',
+      repo: '',
+      branch: 'main',
+      isPrivate: false,
+      commitMessage: 'Pubblicazione da PatchStudio',
+      includeVercelJson: true,
+    };
+    configRef.current = next;
+    setConfig(next);
   }, [project.id, project.github]);
 
   const updateCfg = <K extends keyof GitHubConfig>(key: K, value: GitHubConfig[K]) => {
-    const next = { ...config, [key]: value };
+    const next = { ...configRef.current, [key]: value };
+    configRef.current = next;
     setConfig(next);
     onUpdateGitHubConfig(next);
   };
 
   const fetchOAuthStatus = async () => {
+    if (!isMountedRef.current) return;
     setCheckingStatus(true);
 
     // 1. Auto-connect immediately if the user saved their GitHub token in this browser
@@ -88,17 +111,20 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
       setTokenInput(stored.token);
       setRememberToken(stored.remembered);
       const ok = await connectWithToken(stored.token, stored.remembered, true);
+      if (!isMountedRef.current) return;
       if (ok) {
         setCheckingStatus(false);
         return;
       }
     } else {
-      // 1b. Try silent browser password manager lookup (same origin only)
+      // 1b. Silent vault lookup (disabled for mobile safety)
       const vaultToken = await loadTokenFromBrowserVault();
+      if (!isMountedRef.current) return;
       if (vaultToken) {
         setTokenInput(vaultToken);
         setRememberToken(true);
         const ok = await connectWithToken(vaultToken, true, true);
+        if (!isMountedRef.current) return;
         if (ok) {
           setCheckingStatus(false);
           return;
@@ -106,21 +132,25 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
       }
     }
 
-    // 2. Otherwise check server OAuth popup availability
+    // 2. Otherwise check server OAuth popup availability (safe on static Vercel hosts)
+    statusAbortRef.current?.abort();
+    const controller = new AbortController();
+    statusAbortRef.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 3500);
     try {
-      const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 3500);
       const res = await fetch('/api/auth/status', {
         credentials: 'include',
         signal: controller.signal,
       });
-      window.clearTimeout(timeout);
-      if (res.ok) {
+      if (!isMountedRef.current) return;
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
         const data = (await res.json()) as {
           connected: boolean;
           oauthConfigured: boolean;
           user: GitHubUser | null;
         };
+        if (!isMountedRef.current) return;
         setOauthConfigured(Boolean(data.oauthConfigured));
         if (!data.oauthConfigured) {
           setShowTokenFallback(true);
@@ -128,15 +158,23 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
         if (data.connected && data.user) {
           setUser(data.user);
           setAuthMode('oauth');
-          if (!config.owner) {
+          if (!configRef.current.owner) {
             updateCfg('owner', data.user.login);
           }
-          const reposRes = await fetch('/api/github/repos', { credentials: 'include' });
-          if (reposRes.ok) {
-            const reposData = (await reposRes.json()) as { repos: GitHubRepoSummary[] };
-            setRepos(reposData.repos || []);
+          const reposRes = await fetch('/api/github/repos', {
+            credentials: 'include',
+            signal: controller.signal,
+          });
+          if (isMountedRef.current && reposRes.ok) {
+            const reposType = reposRes.headers.get('content-type') || '';
+            if (reposType.includes('application/json')) {
+              const reposData = (await reposRes.json()) as { repos: GitHubRepoSummary[] };
+              if (isMountedRef.current) {
+                setRepos(Array.isArray(reposData.repos) ? reposData.repos : []);
+              }
+            }
           }
-          setCheckingStatus(false);
+          if (isMountedRef.current) setCheckingStatus(false);
           return;
         }
       } else {
@@ -144,15 +182,23 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
         setShowTokenFallback(true);
       }
     } catch {
-      setOauthConfigured(false);
-      setShowTokenFallback(true);
+      if (isMountedRef.current) {
+        setOauthConfigured(false);
+        setShowTokenFallback(true);
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      if (statusAbortRef.current === controller) {
+        statusAbortRef.current = null;
+      }
     }
 
-    setCheckingStatus(false);
+    if (isMountedRef.current) setCheckingStatus(false);
   };
 
   useEffect(() => {
-    fetchOAuthStatus();
+    isMountedRef.current = true;
+    void fetchOAuthStatus();
 
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
@@ -162,7 +208,7 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
         popupRef.current = null;
         setConnectingOAuth(false);
         setError(null);
-        fetchOAuthStatus();
+        void fetchOAuthStatus();
       } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
         stopPolling();
         popupRef.current = null;
@@ -173,6 +219,9 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
 
     window.addEventListener('message', handleMessage);
     return () => {
+      isMountedRef.current = false;
+      statusAbortRef.current?.abort();
+      statusAbortRef.current = null;
       window.removeEventListener('message', handleMessage);
       stopPolling();
     };
@@ -273,16 +322,9 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
       const ghUser = await verifyGitHubToken(cleaned);
       const userRepos = await listUserRepos(cleaned);
       saveGitHubToken(cleaned, remember);
+      if (!isMountedRef.current) return true;
       if (remember && !silentOnNetworkError) {
-        const storedInVault = await storeTokenInBrowserVault(
-          ghUser.login || tokenAccountLabel,
-          cleaned
-        );
-        setBrowserSaveMsg(
-          storedInVault
-            ? 'Token salvato nel browser per questo link.'
-            : 'Token memorizzato in questo browser per questo link.'
-        );
+        setBrowserSaveMsg('Token memorizzato in questo browser per questo link.');
       } else {
         setBrowserSaveMsg(null);
       }
@@ -290,9 +332,9 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
       setActiveToken(cleaned);
       setTokenAccountLabel(ghUser.login || 'PatchStudio GitHub');
       setUser(ghUser);
-      setRepos(userRepos);
+      setRepos(Array.isArray(userRepos) ? userRepos : []);
       setAuthMode('token');
-      if (!config.owner) {
+      if (!configRef.current.owner) {
         updateCfg('owner', ghUser.login);
       }
       return true;
@@ -492,19 +534,11 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
                         const nextRemember = !rememberToken;
                         setRememberToken(nextRemember);
                         saveGitHubToken(activeToken, nextRemember);
-                        if (nextRemember) {
-                          const okVault = await storeTokenInBrowserVault(
-                            user.login || tokenAccountLabel,
-                            activeToken
-                          );
-                          setBrowserSaveMsg(
-                            okVault
-                              ? 'Token salvato nel browser per questo link.'
-                              : 'Token memorizzato in questo browser per questo link.'
-                          );
-                        } else {
-                          setBrowserSaveMsg(null);
-                        }
+                        setBrowserSaveMsg(
+                          nextRemember
+                            ? 'Token memorizzato in questo browser per questo link.'
+                            : null
+                        );
                       }}
                       title="Clicca per cambiare salvataggio nel browser"
                       className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors ${
@@ -581,7 +615,7 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
 
                     {showTokenFallback && (
                       <form
-                        autoComplete="on"
+                        autoComplete="off"
                         onSubmit={(e) => {
                           e.preventDefault();
                           void connectWithToken(tokenInput, rememberToken);
@@ -592,25 +626,25 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
                           <input
                             type="text"
                             id="ps-gh-account"
-                            name="username"
+                            name="github_account_label"
                             value={tokenAccountLabel}
                             onChange={(e) => setTokenAccountLabel(e.target.value)}
-                            autoComplete="username"
+                            autoComplete="off"
                             placeholder="Nome account"
-                            aria-label="Etichetta account GitHub per il salvataggio nel browser"
+                            aria-label="Etichetta account GitHub"
                             className="px-3 py-2 rounded-lg text-xs bg-slate-50 dark:bg-[#181C24] border border-slate-200 dark:border-[#2A3140] text-slate-900 dark:text-white"
                           />
                           <input
-                            type="text"
+                            type="password"
                             id="ps-gh-token"
-                            name="password"
+                            name="github_pat_token"
                             value={tokenInput}
                             spellCheck={false}
                             autoCapitalize="off"
                             autoCorrect="off"
                             onChange={(e) => handleTokenInputChange(e.target.value)}
                             placeholder="ghp_... (permesso repo)"
-                            autoComplete="current-password"
+                            autoComplete="new-password"
                             aria-label="Token personale GitHub"
                             className="px-3 py-2 rounded-lg text-xs font-mono bg-slate-50 dark:bg-[#181C24] border border-slate-200 dark:border-[#2A3140] text-slate-900 dark:text-white"
                           />
@@ -635,7 +669,7 @@ export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
                             )}
                             <div className="flex flex-col sm:flex-row gap-2">
                               <input
-                                type="text"
+                                type="password"
                                 value={cf2Key}
                                 spellCheck={false}
                                 autoCapitalize="off"
