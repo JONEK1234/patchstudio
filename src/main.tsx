@@ -62,7 +62,7 @@ function getSafeServiceWorker(): ServiceWorkerContainer | null {
   }
 }
 
-// Register offline-first Service Worker (safe on HTTPS & localhost; skips sandboxed iframes, file://, data:, about:)
+// Register offline-first Service Worker immediately (safe on HTTPS & localhost; skips sandboxed iframes)
 if (typeof window !== 'undefined') {
   const isLocalhost =
     window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
@@ -71,13 +71,20 @@ if (typeof window !== 'undefined') {
     (window.location.protocol === 'http:' && isLocalhost);
 
   if (canRegisterSw) {
-    const registerSw = () => {
-      const sw = getSafeServiceWorker();
-      if (!sw) return;
-
+    const sw = getSafeServiceWorker();
+    if (sw) {
       try {
         sw.register('/sw.js', { scope: '/', updateViaCache: 'none' })
           .then((reg) => {
+            reg.addEventListener('updatefound', () => {
+              const installing = reg.installing;
+              if (!installing) return;
+              installing.addEventListener('statechange', () => {
+                if (installing.state === 'installed' && sw.controller) {
+                  installing.postMessage({ type: 'SKIP_WAITING' });
+                }
+              });
+            });
             reg.update().catch(() => {});
             window.dispatchEvent(new CustomEvent('ps-sw-updated', { detail: { ok: true } }));
           })
@@ -87,8 +94,10 @@ if (typeof window !== 'undefined') {
       } catch {
         window.dispatchEvent(new CustomEvent('ps-sw-updated', { detail: { ok: false } }));
       }
+    }
 
-      // Ask browser not to evict IndexedDB / offline caches on iOS & Android
+    // Request persistent storage during idle time so startup stays instant
+    const requestPersist = () => {
       try {
         if (navigator.storage && typeof navigator.storage.persist === 'function') {
           navigator.storage.persist().catch(() => {});
@@ -97,12 +106,11 @@ if (typeof window !== 'undefined') {
         // Ignore SecurityError in sandboxed contexts
       }
     };
-
-    if (document.readyState === 'complete') {
-      registerSw();
+    const win = window as Window & { requestIdleCallback?: (cb: () => void) => void };
+    if (typeof win.requestIdleCallback === 'function') {
+      win.requestIdleCallback(requestPersist);
     } else {
-      window.addEventListener('load', registerSw, { once: true });
+      globalThis.setTimeout(requestPersist, 1500);
     }
   }
 }
-

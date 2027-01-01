@@ -296,7 +296,7 @@ export function scheduleSaveProjects(
   if (immediate) {
     run();
   } else {
-    pendingTimer = setTimeout(run, 160);
+    pendingTimer = setTimeout(run, 450);
   }
 }
 

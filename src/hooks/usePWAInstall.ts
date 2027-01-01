@@ -55,6 +55,10 @@ export function usePWAInstall() {
   const [isInAppBrowser, setIsInAppBrowser] = useState<boolean>(() => detectInAppBrowser());
   const [isInIframe, setIsInIframe] = useState<boolean>(() => detectInIframe());
   const [swReady, setSwReady] = useState<boolean>(false);
+  const [manifestOk, setManifestOk] = useState<boolean | null>(null);
+  const [isSecure, setIsSecure] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? Boolean(window.isSecureContext) : true
+  );
 
   useEffect(() => {
     setIsInstalled(isStandalonePwa());
@@ -62,8 +66,8 @@ export function usePWAInstall() {
     setIsAndroid(detectAndroid());
     setIsInAppBrowser(detectInAppBrowser());
     setIsInIframe(detectInIframe());
+    setIsSecure(Boolean(window.isSecureContext));
 
-    // Grab prompt if captured by index.html before React mounted
     if (window.__psDeferredInstallPrompt) {
       setDeferredPrompt(window.__psDeferredInstallPrompt);
     }
@@ -132,13 +136,66 @@ export function usePWAInstall() {
     };
   }, []);
 
+  const checkDiagnostics = useCallback(async (): Promise<{
+    manifestOk: boolean;
+    swOk: boolean;
+    detail: string;
+  }> => {
+    let mOk = false;
+    try {
+      const res = await fetch('/manifest.json', {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          name?: string;
+          icons?: Array<{ src?: string; sizes?: string }>;
+          display?: string;
+        };
+        mOk = Boolean(
+          json?.name &&
+            json?.display &&
+            Array.isArray(json?.icons) &&
+            json.icons.some((i) => i.sizes?.includes('192')) &&
+            json.icons.some((i) => i.sizes?.includes('512'))
+        );
+      }
+    } catch {
+      mOk = false;
+    }
+    setManifestOk(mOk);
+
+    const sw = getSafeServiceWorker();
+    let swOk = false;
+    if (sw) {
+      try {
+        const reg = await sw.getRegistration('/');
+        swOk = Boolean(reg?.active || reg?.installing || reg?.waiting);
+      } catch {
+        swOk = false;
+      }
+    }
+    setSwReady(swOk);
+
+    return {
+      manifestOk: mOk,
+      swOk,
+      detail:
+        mOk && swOk
+          ? 'Manifest e Service Worker pronti.'
+          : !mOk
+          ? 'Manifest non trovato sul server: verifica che il deploy su Vercel sia aggiornato.'
+          : 'Service Worker non ancora attivo: tocca "Ripara e ricarica".',
+    };
+  }, []);
+
   const install = useCallback(async (): Promise<boolean> => {
     const promptEvent = deferredPrompt ?? window.__psDeferredInstallPrompt ?? null;
     if (!promptEvent) return false;
     try {
       await promptEvent.prompt();
       const { outcome } = await promptEvent.userChoice;
-      // Chromium only allows each beforeinstallprompt event to be used once
       window.__psDeferredInstallPrompt = null;
       setDeferredPrompt(null);
       if (outcome === 'accepted') {
@@ -174,6 +231,54 @@ export function usePWAInstall() {
     }
   }, []);
 
+  const repairPwa = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    try {
+      // Clear stale caches (including legacy Workbox caches from old deploys)
+      if (typeof caches !== 'undefined') {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch {
+      // ignore
+    }
+
+    const sw = getSafeServiceWorker();
+    if (!sw) {
+      return {
+        ok: false,
+        message: 'Apri il link HTTPS di Vercel direttamente in Chrome o Safari per attivare la PWA.',
+      };
+    }
+
+    try {
+      const regs = await sw.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    } catch {
+      // ignore
+    }
+
+    try {
+      const reg = await sw.register('/sw.js', {
+        scope: '/',
+        updateViaCache: 'none',
+      });
+      await reg.update();
+      setSwReady(true);
+      const diag = await checkDiagnostics();
+      return {
+        ok: diag.manifestOk,
+        message: diag.manifestOk
+          ? 'Cache pulita e Service Worker reinstallato! Ricarica la pagina o premi "Installa app".'
+          : 'Service Worker reinstallato, ma manifest.json non risponde: controlla il deploy su Vercel.',
+      };
+    } catch {
+      return {
+        ok: false,
+        message: 'Impossibile registrare il Service Worker in questa scheda. Aprila in Chrome o Safari su HTTPS.',
+      };
+    }
+  }, [checkDiagnostics]);
+
   return {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
@@ -181,8 +286,12 @@ export function usePWAInstall() {
     isAndroid,
     isInAppBrowser,
     isInIframe,
+    isSecure,
     swReady,
+    manifestOk,
     install,
     refreshServiceWorker,
+    repairPwa,
+    checkDiagnostics,
   };
 }

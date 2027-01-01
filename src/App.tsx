@@ -1,20 +1,31 @@
 import { Code2, Columns2, Download, Eye, Loader2, Upload } from 'lucide-react';
-import { DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DragEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AssistantPanel } from './components/AssistantPanel';
 import { CodeEditor } from './components/CodeEditor';
-import { CodeStudioView } from './components/CodeStudioView';
 import { DiffModal } from './components/DiffModal';
-import { ExportView } from './components/ExportView';
 import { FileExplorer } from './components/FileExplorer';
 import { FullscreenHtmlViewer } from './components/FullscreenHtmlViewer';
-import { GitHubView } from './components/GitHubView';
 import { MobileSaveSheet } from './components/MobileSaveSheet';
 import { PreviewPane } from './components/PreviewPane';
 import { ProjectManagerModal } from './components/ProjectManagerModal';
-import { PwaView } from './components/PwaView';
-import { SnippetsView } from './components/SnippetsView';
 import { TopBar } from './components/TopBar';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+
+const CodeStudioView = lazy(() =>
+  import('./components/CodeStudioView').then((m) => ({ default: m.CodeStudioView }))
+);
+const ExportView = lazy(() =>
+  import('./components/ExportView').then((m) => ({ default: m.ExportView }))
+);
+const GitHubView = lazy(() =>
+  import('./components/GitHubView').then((m) => ({ default: m.GitHubView }))
+);
+const PwaView = lazy(() =>
+  import('./components/PwaView').then((m) => ({ default: m.PwaView }))
+);
+const SnippetsView = lazy(() =>
+  import('./components/SnippetsView').then((m) => ({ default: m.SnippetsView }))
+);
 import {
   EditorSplitMode,
   GitHubConfig,
@@ -1566,58 +1577,69 @@ export default function App() {
         </main>
       )}
 
-      {activeSection === 'studio' && (
-        <CodeStudioView
-          project={activeProject}
-          onImportAsProject={handleImportProjectFromStudio}
-          onUpdateActiveProjectFiles={handleUpdateActiveProjectFilesFromStudio}
-          onShowToast={showToast}
-          onAskAiWithPrompt={handleAskAiWithPrompt}
-          onGoToGitHub={handleGoToGitHubFromStudio}
-        />
-      )}
-
-      {activeSection === 'snippets' && (
-        <SnippetsView
-          project={activeProject}
-          onInsertFiles={handleApplyGeneratedFiles}
-          onShowToast={showToast}
-        />
-      )}
-
-      {activeSection === 'pwa' && (
-        <PwaView
-          project={activeProject}
-          onUpdatePwaConfig={handleUpdatePwaConfig}
-          onApplyPwaFiles={handleApplyPwaFiles}
-        />
-      )}
-
-      {activeSection === 'github' && (
-        <GitHubView
-          project={activeProject}
-          onUpdateGitHubConfig={handleUpdateGitHubConfig}
-          onApplyProjectFiles={handleApplyGeneratedFiles}
-        />
-      )}
-
-      {activeSection === 'export' && (
-        <ExportView
-          project={activeProject}
-          allProjects={projects}
-          onImportProjects={handleImportProjects}
-          onOpenFullscreen={() =>
-            setFullscreenState({
-              open: true,
-              overrideHtml: null,
-              overrideFiles: null,
-              overrideTitle: null,
-            })
+      {activeSection !== 'editor' && (
+        <Suspense
+          fallback={
+            <div className="flex-1 min-h-0 flex items-center justify-center bg-slate-50 dark:bg-[#0C0E12] text-slate-500 dark:text-slate-400">
+              <Loader2 className="w-5 h-5 animate-spin mr-2 text-blue-500" />
+              <span className="text-xs font-medium">Caricamento sezione...</span>
+            </div>
           }
-          onOpenHtmlFullscreen={(fileList) => {
-            void handleOpenHtmlFilesFullscreen(fileList);
-          }}
-        />
+        >
+          {activeSection === 'studio' && (
+            <CodeStudioView
+              project={activeProject}
+              onImportAsProject={handleImportProjectFromStudio}
+              onUpdateActiveProjectFiles={handleUpdateActiveProjectFilesFromStudio}
+              onShowToast={showToast}
+              onAskAiWithPrompt={handleAskAiWithPrompt}
+              onGoToGitHub={handleGoToGitHubFromStudio}
+            />
+          )}
+
+          {activeSection === 'snippets' && (
+            <SnippetsView
+              project={activeProject}
+              onInsertFiles={handleApplyGeneratedFiles}
+              onShowToast={showToast}
+            />
+          )}
+
+          {activeSection === 'pwa' && (
+            <PwaView
+              project={activeProject}
+              onUpdatePwaConfig={handleUpdatePwaConfig}
+              onApplyPwaFiles={handleApplyPwaFiles}
+            />
+          )}
+
+          {activeSection === 'github' && (
+            <GitHubView
+              project={activeProject}
+              onUpdateGitHubConfig={handleUpdateGitHubConfig}
+              onApplyProjectFiles={handleApplyGeneratedFiles}
+            />
+          )}
+
+          {activeSection === 'export' && (
+            <ExportView
+              project={activeProject}
+              allProjects={projects}
+              onImportProjects={handleImportProjects}
+              onOpenFullscreen={() =>
+                setFullscreenState({
+                  open: true,
+                  overrideHtml: null,
+                  overrideFiles: null,
+                  overrideTitle: null,
+                })
+              }
+              onOpenHtmlFullscreen={(fileList) => {
+                void handleOpenHtmlFilesFullscreen(fileList);
+              }}
+            />
+          )}
+        </Suspense>
       )}
 
       {pendingPatch && (

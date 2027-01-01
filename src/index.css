@@ -1,4 +1,6 @@
-@import "tailwindcss";
+@import "tailwindcss" source(none);
+@source "./";
+@source "../index.html";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -13,6 +15,14 @@
   #root {
     height: 100%;
     font-family: var(--font-sans);
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
   }
 
   * {
@@ -36,6 +46,13 @@
 
   *::-webkit-scrollbar-thumb:hover {
     background-color: rgba(148, 163, 184, 0.42);
+  }
+}
+
+@media (display-mode: standalone) {
+  html,
+  body {
+    overscroll-behavior: none;
   }
 }
 

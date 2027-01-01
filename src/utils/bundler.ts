@@ -579,6 +579,10 @@ export function buildSingleFileHtml(
 export function buildVercelConfigJson(): string {
   return JSON.stringify(
     {
+      rewrites: [
+        { source: '/api/(.*)', destination: '/api/$1' },
+        { source: '/(.*)', destination: '/index.html' },
+      ],
       headers: [
         {
           source: '/sw.js',
@@ -596,10 +600,51 @@ export function buildVercelConfigJson(): string {
           ],
         },
         {
-          source: '/(pwa-.*\\.png|apple-touch-icon\\.png)',
+          source: '/manifest.webmanifest',
+          headers: [
+            { key: 'Content-Type', value: 'application/manifest+json; charset=utf-8' },
+            { key: 'Cache-Control', value: 'public, max-age=0, must-revalidate' },
+          ],
+        },
+        {
+          source: '/pwa-192x192.png',
           headers: [
             { key: 'Content-Type', value: 'image/png' },
             { key: 'Cache-Control', value: 'public, max-age=86400' },
+          ],
+        },
+        {
+          source: '/pwa-512x512.png',
+          headers: [
+            { key: 'Content-Type', value: 'image/png' },
+            { key: 'Cache-Control', value: 'public, max-age=86400' },
+          ],
+        },
+        {
+          source: '/pwa-maskable-512x512.png',
+          headers: [
+            { key: 'Content-Type', value: 'image/png' },
+            { key: 'Cache-Control', value: 'public, max-age=86400' },
+          ],
+        },
+        {
+          source: '/apple-touch-icon.png',
+          headers: [
+            { key: 'Content-Type', value: 'image/png' },
+            { key: 'Cache-Control', value: 'public, max-age=86400' },
+          ],
+        },
+        {
+          source: '/icon.svg',
+          headers: [
+            { key: 'Content-Type', value: 'image/svg+xml' },
+            { key: 'Cache-Control', value: 'public, max-age=86400' },
+          ],
+        },
+        {
+          source: '/assets/(.*)',
+          headers: [
+            { key: 'Cache-Control', value: 'public, max-age=31536000, immutable' },
           ],
         },
       ],
