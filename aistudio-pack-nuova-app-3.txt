@@ -22175,7 +22175,7 @@ GITHUB_CLIENT_SECRET="MY_GITHUB_CLIENT_SECRET"
     "@vitejs/plugin-react": "^6.1.1",
     "cookie-parser": "^1.4.7",
     "dotenv": "^17.2.3",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.0",
     "express": "^4.21.2",
     "jszip": "^3.10.2",
     "lucide-react": "^0.546.0",
