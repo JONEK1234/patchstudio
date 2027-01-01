@@ -1,0 +1,333 @@
+import { Project } from '../types';
+import { createProjectFromTemplate } from './templates';
+
+const PROJECTS_KEY = 'patchstudio_projects_v1';
+const ACTIVE_PROJECT_KEY = 'patchstudio_active_project_v1';
+const THEME_KEY = 'patchstudio_theme_v1';
+
+const IDB_NAME = 'patchstudio_workspace_db_v1';
+const IDB_VERSION = 1;
+const IDB_STORE = 'kv';
+const IDB_PROJECTS_KEY = 'projects';
+const IDB_ACTIVE_KEY = 'activeProjectId';
+const LS_MIRROR_MAX_BYTES = 3_000_000;
+
+export interface SaveResult {
+  ok: boolean;
+  engine: 'indexeddb' | 'localstorage' | 'failed';
+}
+
+function filterRealProjects(parsed: unknown): Project[] {
+  if (!Array.isArray(parsed) || parsed.length === 0) return [];
+  return (parsed as Project[]).filter(
+    (p) =>
+      p &&
+      typeof p === 'object' &&
+      typeof p.id === 'string' &&
+      Array.isArray(p.files) &&
+      !(
+        p.name === 'Piano Giornaliero' &&
+        Array.isArray(p.history) &&
+        p.history.length === 0 &&
+        p.files.some((f) => f.path === 'data.js')
+      )
+  );
+}
+
+function openWorkspaceDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB non disponibile'));
+      return;
+    }
+    const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Errore apertura IndexedDB'));
+  });
+}
+
+let dbPromise: Promise<IDBDatabase> | null = null;
+function getDb(): Promise<IDBDatabase> {
+  if (!dbPromise) {
+    dbPromise = openWorkspaceDb().catch((err) => {
+      dbPromise = null;
+      throw err;
+    });
+  }
+  return dbPromise;
+}
+
+function idbGet<T>(key: string): Promise<T | undefined> {
+  return getDb().then(
+    (db) =>
+      new Promise<T | undefined>((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const store = tx.objectStore(IDB_STORE);
+        const req = store.get(key);
+        req.onsuccess = () => resolve(req.result as T | undefined);
+        req.onerror = () => reject(req.error);
+      })
+  );
+}
+
+function idbPutMany(entries: Array<[string, unknown]>): Promise<void> {
+  return getDb().then(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        const store = tx.objectStore(IDB_STORE);
+        for (const [k, v] of entries) {
+          store.put(v, k);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('Errore scrittura IndexedDB'));
+        tx.onabort = () => reject(tx.error || new Error('Scrittura IndexedDB annullata'));
+      })
+  );
+}
+
+export function loadProjects(): { projects: Project[]; activeId: string } {
+  try {
+    const raw = localStorage.getItem(PROJECTS_KEY);
+    if (raw) {
+      const realProjects = filterRealProjects(JSON.parse(raw));
+      if (realProjects.length > 0) {
+        const storedActive = localStorage.getItem(ACTIVE_PROJECT_KEY);
+        const validActive =
+          storedActive && realProjects.some((p) => p.id === storedActive)
+            ? storedActive
+            : realProjects[0].id;
+        return { projects: realProjects, activeId: validActive };
+      }
+    }
+  } catch {
+    // fallback to clean empty canvas while IndexedDB hydrates
+  }
+
+  const fresh = createProjectFromTemplate('blank', 'Nuova App');
+  return { projects: [fresh], activeId: fresh.id };
+}
+
+/**
+ * Loads the complete saved workspace (including large ZIP projects, images,
+ * and patch history snapshots) from IndexedDB, migrating from localStorage if needed.
+ */
+export async function loadProjectsFromStorage(): Promise<{
+  projects: Project[];
+  activeId: string;
+  source: 'indexeddb' | 'localstorage' | 'fresh';
+}> {
+  try {
+    const [storedProjects, storedActive] = await Promise.all([
+      idbGet<Project[]>(IDB_PROJECTS_KEY),
+      idbGet<string>(IDB_ACTIVE_KEY),
+    ]);
+    const real = filterRealProjects(storedProjects);
+    if (real.length > 0) {
+      const validActive =
+        storedActive && real.some((p) => p.id === storedActive)
+          ? storedActive
+          : real[0].id;
+      return { projects: real, activeId: validActive, source: 'indexeddb' };
+    }
+  } catch {
+    // Fall back to localStorage below
+  }
+
+  try {
+    const raw = localStorage.getItem(PROJECTS_KEY);
+    if (raw) {
+      const real = filterRealProjects(JSON.parse(raw));
+      if (real.length > 0) {
+        const storedActive = localStorage.getItem(ACTIVE_PROJECT_KEY);
+        const validActive =
+          storedActive && real.some((p) => p.id === storedActive)
+            ? storedActive
+            : real[0].id;
+        // Migrate existing localStorage projects into IndexedDB transparently
+        void idbPutMany([
+          [IDB_PROJECTS_KEY, real],
+          [IDB_ACTIVE_KEY, validActive],
+        ]).catch(() => {});
+        return { projects: real, activeId: validActive, source: 'localstorage' };
+      }
+    }
+  } catch {
+    // ignore corrupted localStorage
+  }
+
+  const fresh = createProjectFromTemplate('blank', 'Nuova App');
+  return { projects: [fresh], activeId: fresh.id, source: 'fresh' };
+}
+
+let writeQueue: Promise<SaveResult> = Promise.resolve({ ok: true, engine: 'indexeddb' });
+let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingPayload: {
+  projects: Project[];
+  activeId: string;
+  onResult?: (res: SaveResult) => void;
+} | null = null;
+
+function writeToLocalStorageMirror(projects: Project[], activeId: string): boolean {
+  try {
+    const json = JSON.stringify(projects);
+    if (json.length > LS_MIRROR_MAX_BYTES) {
+      // Keep IndexedDB as primary store for large apps (never crash on 5 MB limit)
+      return false;
+    }
+    localStorage.setItem(PROJECTS_KEY, json);
+    localStorage.setItem(ACTIVE_PROJECT_KEY, activeId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function saveProjects(projects: Project[], activeId: string): boolean {
+  return writeToLocalStorageMirror(projects, activeId);
+}
+
+async function performSaveNow(projects: Project[], activeId: string): Promise<SaveResult> {
+  let idbOk = false;
+  try {
+    await idbPutMany([
+      [IDB_PROJECTS_KEY, projects],
+      [IDB_ACTIVE_KEY, activeId],
+    ]);
+    idbOk = true;
+  } catch {
+    idbOk = false;
+  }
+
+  const lsOk = writeToLocalStorageMirror(projects, activeId);
+  if (idbOk) {
+    // Clear stale oversized localStorage snapshot only when IndexedDB holds the full copy
+    if (!lsOk) {
+      try {
+        localStorage.removeItem(PROJECTS_KEY);
+        localStorage.setItem(ACTIVE_PROJECT_KEY, activeId);
+      } catch {
+        // ignore
+      }
+    }
+    return { ok: true, engine: 'indexeddb' };
+  }
+  if (lsOk) {
+    return { ok: true, engine: 'localstorage' };
+  }
+  return { ok: false, engine: 'failed' };
+}
+
+/**
+ * Queues a resilient save to IndexedDB (hundreds of MB quota) + small localStorage mirror.
+ * Preserves large ZIP projects, images, and undo/retry history across reloads and updates.
+ */
+export function scheduleSaveProjects(
+  projects: Project[],
+  activeId: string,
+  onResult?: (res: SaveResult) => void,
+  immediate = false
+): void {
+  pendingPayload = { projects, activeId, onResult };
+  if (pendingTimer) {
+    clearTimeout(pendingTimer);
+    pendingTimer = null;
+  }
+
+  const run = () => {
+    const payload = pendingPayload;
+    pendingPayload = null;
+    if (!payload) return;
+    writeQueue = writeQueue
+      .catch(() => ({ ok: false, engine: 'failed' as const }))
+      .then(() => performSaveNow(payload.projects, payload.activeId))
+      .then((res) => {
+        payload.onResult?.(res);
+        return res;
+      });
+  };
+
+  if (immediate) {
+    run();
+  } else {
+    pendingTimer = setTimeout(run, 160);
+  }
+}
+
+/**
+ * Flushes any queued project saves before a manual reload / page hide.
+ */
+export async function flushPendingSaves(timeoutMs = 700): Promise<void> {
+  if (pendingTimer) {
+    clearTimeout(pendingTimer);
+    pendingTimer = null;
+  }
+  if (pendingPayload) {
+    const payload = pendingPayload;
+    pendingPayload = null;
+    writeQueue = writeQueue
+      .catch(() => ({ ok: false, engine: 'failed' as const }))
+      .then(() => performSaveNow(payload.projects, payload.activeId))
+      .then((res) => {
+        payload.onResult?.(res);
+        return res;
+      });
+  }
+  await Promise.race([
+    writeQueue.catch(() => {}),
+    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
+export function loadTheme(): 'dark' | 'light' {
+  try {
+    const stored = localStorage.getItem(THEME_KEY);
+    if (stored === 'light' || stored === 'dark') return stored;
+  } catch {
+    // default dark IDE aesthetic
+  }
+  return 'dark';
+}
+
+export function saveTheme(theme: 'dark' | 'light'): void {
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function triggerFileDownload(
+  content: string | Blob,
+  filename: string,
+  mimeType = 'text/plain;charset=utf-8'
+): void {
+  const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function exportWorkspaceJson(projects: Project[]): void {
+  const payload = {
+    app: 'PatchStudio',
+    exportedAt: new Date().toISOString(),
+    projects,
+  };
+  triggerFileDownload(
+    JSON.stringify(payload, null, 2),
+    `patchstudio-backup-${new Date().toISOString().slice(0, 10)}.json`,
+    'application/json;charset=utf-8'
+  );
+}

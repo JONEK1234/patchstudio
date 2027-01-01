@@ -1,0 +1,877 @@
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  GitBranch,
+  Github,
+  LogOut,
+  Upload,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { GitHubConfig, GitHubRepoSummary, GitHubUser, Project } from '../types';
+import { DEFAULT_CF2_SEED, decodeCf2 } from '../utils/cf2Decoder';
+import {
+  clearGitHubToken,
+  createGitHubRepo,
+  getGitHubRepo,
+  listUserRepos,
+  loadGitHubToken,
+  loadTokenFromBrowserVault,
+  pushFilesToGitHub,
+  saveGitHubToken,
+  storeTokenInBrowserVault,
+  verifyGitHubToken,
+} from '../utils/githubSync';
+
+interface GitHubViewProps {
+  project: Project;
+  onUpdateGitHubConfig: (config: GitHubConfig) => void;
+}
+
+export function GitHubView({ project, onUpdateGitHubConfig }: GitHubViewProps) {
+  const [authMode, setAuthMode] = useState<'none' | 'oauth' | 'token'>('none');
+  const [oauthConfigured, setOauthConfigured] = useState<boolean>(false);
+  const [checkingStatus, setCheckingStatus] = useState<boolean>(true);
+  const [connectingOAuth, setConnectingOAuth] = useState<boolean>(false);
+
+  const [user, setUser] = useState<GitHubUser | null>(null);
+  const [repos, setRepos] = useState<GitHubRepoSummary[]>([]);
+  const [config, setConfig] = useState<GitHubConfig>(project.github);
+
+  // Offline/standalone token fallback
+  const DEFAULT_TOKEN_EXAMPLE = '123';
+  const [showTokenFallback, setShowTokenFallback] = useState(false);
+  const [tokenAccountLabel, setTokenAccountLabel] = useState('PatchStudio GitHub');
+  const [tokenInput, setTokenInput] = useState(DEFAULT_TOKEN_EXAMPLE);
+  const [activeToken, setActiveToken] = useState('');
+  const [rememberToken, setRememberToken] = useState(true);
+  const [browserSaveMsg, setBrowserSaveMsg] = useState<string | null>(null);
+  const [cf2DecodedMsg, setCf2DecodedMsg] = useState<string | null>(null);
+  const [cf2Key, setCf2Key] = useState('');
+  const [cf2Error, setCf2Error] = useState<string | null>(null);
+
+  const [pushing, setPushing] = useState(false);
+  const [progressMsg, setProgressMsg] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [successInfo, setSuccessInfo] = useState<{
+    commitUrl: string;
+    repoUrl: string;
+    vercelImportUrl: string;
+  } | null>(null);
+
+  const popupRef = useRef<Window | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+
+  const stopPolling = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    setConfig(project.github);
+  }, [project.id, project.github]);
+
+  const updateCfg = <K extends keyof GitHubConfig>(key: K, value: GitHubConfig[K]) => {
+    const next = { ...config, [key]: value };
+    setConfig(next);
+    onUpdateGitHubConfig(next);
+  };
+
+  const fetchOAuthStatus = async () => {
+    setCheckingStatus(true);
+
+    // 1. Auto-connect immediately if the user saved their GitHub token in this browser
+    const stored = loadGitHubToken();
+    if (stored.token) {
+      setTokenInput(stored.token);
+      setRememberToken(stored.remembered);
+      const ok = await connectWithToken(stored.token, stored.remembered, true);
+      if (ok) {
+        setCheckingStatus(false);
+        return;
+      }
+    } else {
+      // 1b. Try silent browser password manager lookup (same origin only)
+      const vaultToken = await loadTokenFromBrowserVault();
+      if (vaultToken) {
+        setTokenInput(vaultToken);
+        setRememberToken(true);
+        const ok = await connectWithToken(vaultToken, true, true);
+        if (ok) {
+          setCheckingStatus(false);
+          return;
+        }
+      }
+    }
+
+    // 2. Otherwise check server OAuth popup availability
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 3500);
+      const res = await fetch('/api/auth/status', {
+        credentials: 'include',
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeout);
+      if (res.ok) {
+        const data = (await res.json()) as {
+          connected: boolean;
+          oauthConfigured: boolean;
+          user: GitHubUser | null;
+        };
+        setOauthConfigured(Boolean(data.oauthConfigured));
+        if (!data.oauthConfigured) {
+          setShowTokenFallback(true);
+        }
+        if (data.connected && data.user) {
+          setUser(data.user);
+          setAuthMode('oauth');
+          if (!config.owner) {
+            updateCfg('owner', data.user.login);
+          }
+          const reposRes = await fetch('/api/github/repos', { credentials: 'include' });
+          if (reposRes.ok) {
+            const reposData = (await reposRes.json()) as { repos: GitHubRepoSummary[] };
+            setRepos(reposData.repos || []);
+          }
+          setCheckingStatus(false);
+          return;
+        }
+      } else {
+        setOauthConfigured(false);
+        setShowTokenFallback(true);
+      }
+    } catch {
+      setOauthConfigured(false);
+      setShowTokenFallback(true);
+    }
+
+    setCheckingStatus(false);
+  };
+
+  useEffect(() => {
+    fetchOAuthStatus();
+
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (popupRef.current && event.source !== popupRef.current) return;
+      if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        stopPolling();
+        popupRef.current = null;
+        setConnectingOAuth(false);
+        setError(null);
+        fetchOAuthStatus();
+      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+        stopPolling();
+        popupRef.current = null;
+        setConnectingOAuth(false);
+        setError(event.data.error || 'Accesso GitHub non riuscito.');
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      stopPolling();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleOAuthLogin = async () => {
+    setError(null);
+    setConnectingOAuth(true);
+    try {
+      const response = await fetch('/api/auth/url', { credentials: 'include' });
+      const data = (await response.json()) as { url?: string; error?: string };
+      if (!response.ok || !data.url) {
+        throw new Error(data.error || 'Login rapido non ancora configurato.');
+      }
+
+      const popup = window.open(data.url, 'github_oauth_popup', 'width=600,height=720');
+      if (!popup) {
+        setConnectingOAuth(false);
+        setError('Consenti i popup per questo sito per accedere a GitHub.');
+        return;
+      }
+
+      popupRef.current = popup;
+      stopPolling();
+      pollTimerRef.current = window.setInterval(async () => {
+        if (!popup.closed) return;
+        stopPolling();
+        popupRef.current = null;
+        setConnectingOAuth(false);
+        await fetchOAuthStatus();
+      }, 500);
+    } catch (err) {
+      setConnectingOAuth(false);
+      setError(err instanceof Error ? err.message : 'Errore connessione GitHub.');
+    }
+  };
+
+  const tryDecodeCf2Input = (raw: string, keyOverride?: string) => {
+    const trimmed = raw.trim();
+    const usedKey = (keyOverride ?? cf2Key).trim() || DEFAULT_CF2_SEED;
+    if (trimmed.startsWith('CF2~') && trimmed.includes('::')) {
+      const decoded = decodeCf2(trimmed, usedKey);
+      if (decoded.ok) {
+        setTokenInput(decoded.value);
+        setError(null);
+        setCf2Error(null);
+        setCf2DecodedMsg('Stringa decodificata subito in memoria: premi "Collega e salva".');
+        return true;
+      }
+      setCf2DecodedMsg(null);
+      setCf2Error(decoded.reason || 'Stringa CF2~ non valida.');
+      return false;
+    }
+    setCf2DecodedMsg(null);
+    setCf2Error(null);
+    return false;
+  };
+
+  const handleTokenInputChange = (raw: string) => {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('CF2~') && trimmed.includes('::')) {
+      if (tryDecodeCf2Input(trimmed)) return;
+      setTokenInput(raw);
+      return;
+    }
+    setCf2DecodedMsg(null);
+    setCf2Error(null);
+    setTokenInput(raw);
+  };
+
+  async function connectWithToken(
+    token: string,
+    remember: boolean,
+    silentOnNetworkError = false
+  ): Promise<boolean> {
+    let cleaned = token.trim();
+    if (!cleaned || cleaned === DEFAULT_TOKEN_EXAMPLE) {
+      setError('Sostituisci l\'esempio "123" con il tuo token GitHub o una stringa CF2~.');
+      return false;
+    }
+    if (cleaned.startsWith('CF2~')) {
+      const usedKey = cf2Key.trim() || DEFAULT_CF2_SEED;
+      const decoded = decodeCf2(cleaned, usedKey);
+      if (!decoded.ok) {
+        const msg = `Stringa CF2~ non valida: ${decoded.reason || 'formato errato'}.`;
+        setCf2Error(decoded.reason || 'formato errato');
+        setError(msg);
+        return false;
+      }
+      cleaned = decoded.value.trim();
+      setTokenInput(cleaned);
+    }
+    setError(null);
+    setCf2DecodedMsg(null);
+    setCf2Error(null);
+    try {
+      const ghUser = await verifyGitHubToken(cleaned);
+      const userRepos = await listUserRepos(cleaned);
+      saveGitHubToken(cleaned, remember);
+      if (remember && !silentOnNetworkError) {
+        const storedInVault = await storeTokenInBrowserVault(
+          ghUser.login || tokenAccountLabel,
+          cleaned
+        );
+        setBrowserSaveMsg(
+          storedInVault
+            ? 'Token salvato nel browser per questo link.'
+            : 'Token memorizzato in questo browser per questo link.'
+        );
+      } else {
+        setBrowserSaveMsg(null);
+      }
+      setRememberToken(remember);
+      setActiveToken(cleaned);
+      setTokenAccountLabel(ghUser.login || 'PatchStudio GitHub');
+      setUser(ghUser);
+      setRepos(userRepos);
+      setAuthMode('token');
+      if (!config.owner) {
+        updateCfg('owner', ghUser.login);
+      }
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Token GitHub non valido.';
+      // Keep saved token intact on temporary network hiccups
+      if (silentOnNetworkError && !/\(401\)|Bad credentials/i.test(msg)) {
+        setError('Connessione temporaneamente non riuscita. Il tuo token resta salvato nel browser.');
+      } else {
+        setError(msg);
+      }
+      return false;
+    }
+  }
+
+  const handleDisconnect = async () => {
+    if (authMode === 'oauth') {
+      try {
+        await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+      } catch {
+        // ignore
+      }
+    }
+    clearGitHubToken();
+    setActiveToken('');
+    setTokenInput('');
+    setBrowserSaveMsg(null);
+    setCf2DecodedMsg(null);
+    setCf2Error(null);
+    setCf2Key('');
+    setUser(null);
+    setRepos([]);
+    setAuthMode('none');
+    setSuccessInfo(null);
+  };
+
+  const handlePublish = async () => {
+    if (!user) {
+      setError('Accedi prima con GitHub.');
+      return;
+    }
+    const repoName = config.repo.trim();
+    if (!repoName) {
+      setError('Scegli un nome per il repository.');
+      return;
+    }
+
+    setPushing(true);
+    setError(null);
+    setSuccessInfo(null);
+
+    try {
+      if (authMode === 'oauth') {
+        setProgressMsg('Creo il repository e carico i file su GitHub...');
+        const res = await fetch('/api/github/push', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            owner: config.owner || user.login,
+            repo: repoName,
+            branch: config.branch || 'main',
+            description: project.description,
+            isPrivate: config.isPrivate,
+            commitMessage: config.commitMessage || 'Pubblicazione da PatchStudio',
+            includeVercelJson: config.includeVercelJson,
+            createIfMissing: true,
+            files: project.files.map((f) => ({
+              path: f.path,
+              content: f.content,
+              isBinary: Boolean(f.isBinary),
+            })),
+          }),
+        });
+        const data = (await res.json()) as {
+          owner?: string;
+          repo?: string;
+          branch?: string;
+          commitSha?: string;
+          commitUrl?: string;
+          repoUrl?: string;
+          vercelImportUrl?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.commitUrl || !data.repoUrl || !data.vercelImportUrl) {
+          throw new Error(data.error || 'Errore durante la pubblicazione su GitHub.');
+        }
+
+        const nextCfg: GitHubConfig = {
+          ...config,
+          owner: data.owner || user.login,
+          repo: data.repo || repoName,
+          branch: data.branch || 'main',
+          lastCommitSha: data.commitSha,
+          lastCommitUrl: data.commitUrl,
+          lastPushedAt: Date.now(),
+        };
+        setConfig(nextCfg);
+        onUpdateGitHubConfig(nextCfg);
+        setSuccessInfo({
+          commitUrl: data.commitUrl,
+          repoUrl: data.repoUrl,
+          vercelImportUrl: data.vercelImportUrl,
+        });
+      } else {
+        let targetOwner = config.owner.trim() || user.login;
+        let targetRepo = repoName;
+        let targetBranch = config.branch.trim() || 'main';
+        const existingLocal = repos.find((r) => r.name.toLowerCase() === repoName.toLowerCase());
+        const existingRepo =
+          existingLocal || (await getGitHubRepo(activeToken, targetOwner, repoName));
+
+        if (existingRepo) {
+          targetOwner = existingRepo.owner.login;
+          targetRepo = existingRepo.name;
+          targetBranch = existingRepo.default_branch || targetBranch;
+        } else {
+          setProgressMsg('Creo il nuovo repository su GitHub...');
+          const created = await createGitHubRepo(
+            activeToken,
+            repoName,
+            project.description,
+            config.isPrivate
+          );
+          targetOwner = created.owner.login;
+          targetRepo = created.name;
+          targetBranch = created.default_branch || 'main';
+          setRepos((prev) => [created, ...prev]);
+        }
+
+        const result = await pushFilesToGitHub({
+          token: activeToken,
+          owner: targetOwner,
+          repo: targetRepo,
+          branch: targetBranch,
+          commitMessage: config.commitMessage || 'Pubblicazione da PatchStudio',
+          files: project.files,
+          includeVercelJson: config.includeVercelJson,
+          onProgress: setProgressMsg,
+        });
+
+        const nextCfg: GitHubConfig = {
+          ...config,
+          owner: targetOwner,
+          repo: repoName,
+          branch: targetBranch,
+          lastCommitSha: result.commitSha,
+          lastCommitUrl: result.commitUrl,
+          lastPushedAt: Date.now(),
+        };
+        setConfig(nextCfg);
+        onUpdateGitHubConfig(nextCfg);
+        setSuccessInfo({
+          commitUrl: result.commitUrl,
+          repoUrl: result.repoUrl,
+          vercelImportUrl: result.vercelImportUrl,
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Errore di pubblicazione.');
+    } finally {
+      setPushing(false);
+      setProgressMsg('');
+    }
+  };
+
+  const callbackUrl = `${window.location.origin}/auth/callback`;
+
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 sm:p-8 bg-slate-50 dark:bg-[#0C0E12]">
+      <div className="max-w-2xl mx-auto space-y-6">
+        <div className="space-y-1.5">
+          <h1 className="text-2xl font-semibold text-slate-900 dark:text-white tracking-tight">
+            Pubblica su GitHub e Vercel
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            Accedi con GitHub, crea la repository in un clic e collegala a Vercel per avere il tuo link online.
+          </p>
+        </div>
+
+        {/* Step 1: Login */}
+        <div className="p-6 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#242A36] space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5">
+              <Github className="w-5 h-5 text-slate-900 dark:text-white" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                1. Collega il tuo GitHub
+              </h2>
+            </div>
+
+            {user && (
+              <div className="flex items-center gap-2.5 flex-wrap justify-end">
+                <div className="flex items-center gap-2">
+                  <img
+                    src={user.avatar_url}
+                    alt={user.login}
+                    className="w-6 h-6 rounded-full"
+                  />
+                  <span className="text-xs font-medium text-slate-900 dark:text-white">
+                    {user.login}
+                  </span>
+                  {authMode === 'token' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const nextRemember = !rememberToken;
+                        setRememberToken(nextRemember);
+                        saveGitHubToken(activeToken, nextRemember);
+                        if (nextRemember) {
+                          const okVault = await storeTokenInBrowserVault(
+                            user.login || tokenAccountLabel,
+                            activeToken
+                          );
+                          setBrowserSaveMsg(
+                            okVault
+                              ? 'Token salvato nel browser per questo link.'
+                              : 'Token memorizzato in questo browser per questo link.'
+                          );
+                        } else {
+                          setBrowserSaveMsg(null);
+                        }
+                      }}
+                      title="Clicca per cambiare salvataggio nel browser"
+                      className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                        rememberToken
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+                          : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'
+                      }`}
+                    >
+                      {rememberToken ? 'Salvato nel browser' : 'Salva nel browser'}
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDisconnect}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs text-slate-500 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Esci</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {!user && (
+            <div className="space-y-4">
+              {checkingStatus ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Verifica connessione GitHub...
+                </p>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleOAuthLogin}
+                    disabled={connectingOAuth}
+                    className="w-full flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl text-sm font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 disabled:opacity-50 transition-opacity"
+                  >
+                    <Github className="w-4 h-4" />
+                    <span>
+                      {connectingOAuth ? 'Attendo autorizzazione...' : 'Accedi con GitHub'}
+                    </span>
+                  </button>
+
+                  {!oauthConfigured && (
+                    <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/50 text-xs text-amber-800 dark:text-amber-300 space-y-1.5 leading-relaxed">
+                      <p className="font-medium">
+                        Per attivare il login rapido con popup (una volta sola):
+                      </p>
+                      <p>
+                        Aggiungi <code className="font-mono">GITHUB_CLIENT_ID</code> e{' '}
+                        <code className="font-mono">GITHUB_CLIENT_SECRET</code> in Settings → Secrets usando come callback URL:
+                      </p>
+                      <code className="block p-2 rounded-lg bg-white/70 dark:bg-black/30 font-mono text-[11px] break-all">
+                        {callbackUrl}
+                      </code>
+                    </div>
+                  )}
+
+                  {/* Collapsible offline token fallback */}
+                  <div className="pt-1 border-t border-slate-200 dark:border-[#232833]">
+                    <button
+                      type="button"
+                      onClick={() => setShowTokenFallback((v) => !v)}
+                      className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                    >
+                      <span>Oppure accedi con un token personale (file HTML offline)</span>
+                      {showTokenFallback ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+
+                    {showTokenFallback && (
+                      <form
+                        autoComplete="on"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void connectWithToken(tokenInput, rememberToken);
+                        }}
+                        className="mt-3 space-y-2.5"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-[180px_1fr_auto] gap-2">
+                          <input
+                            type="text"
+                            id="ps-gh-account"
+                            name="username"
+                            value={tokenAccountLabel}
+                            onChange={(e) => setTokenAccountLabel(e.target.value)}
+                            autoComplete="username"
+                            placeholder="Nome account"
+                            aria-label="Etichetta account GitHub per il salvataggio nel browser"
+                            className="px-3 py-2 rounded-lg text-xs bg-slate-50 dark:bg-[#181C24] border border-slate-200 dark:border-[#2A3140] text-slate-900 dark:text-white"
+                          />
+                          <input
+                            type="password"
+                            id="ps-gh-token"
+                            name="password"
+                            value={tokenInput}
+                            onFocus={(e) => {
+                              if (tokenInput === DEFAULT_TOKEN_EXAMPLE) {
+                                e.target.select();
+                              }
+                            }}
+                            onChange={(e) => handleTokenInputChange(e.target.value)}
+                            placeholder="ghp_... (permesso repo)"
+                            autoComplete="current-password"
+                            aria-label="Token personale GitHub"
+                            className="px-3 py-2 rounded-lg text-xs font-mono bg-slate-50 dark:bg-[#181C24] border border-slate-200 dark:border-[#2A3140] text-slate-900 dark:text-white"
+                          />
+                          <button
+                            type="submit"
+                            className="px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-500 whitespace-nowrap"
+                          >
+                            {rememberToken ? 'Collega e salva' : 'Collega'}
+                          </button>
+                        </div>
+                        {cf2DecodedMsg && (
+                          <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                            {cf2DecodedMsg}
+                          </p>
+                        )}
+                        {tokenInput.trim().startsWith('CF2~') && (
+                          <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/50 space-y-2">
+                            {cf2Error && (
+                              <p className="text-[11px] text-amber-800 dark:text-amber-200">
+                                {cf2Error} — verifica se hai usato un seed diverso da <code className="font-mono">{DEFAULT_CF2_SEED}</code>.
+                              </p>
+                            )}
+                            <div className="flex flex-col sm:flex-row gap-2">
+                              <input
+                                type="password"
+                                value={cf2Key}
+                                onChange={(e) => {
+                                  const nextKey = e.target.value;
+                                  setCf2Key(nextKey);
+                                  if (tokenInput.trim().includes('::')) {
+                                    void tryDecodeCf2Input(tokenInput, nextKey);
+                                  }
+                                }}
+                                placeholder={`Chiave/Seed CF2 (vuoto = ${DEFAULT_CF2_SEED})`}
+                                autoComplete="off"
+                                className="flex-1 px-2.5 py-1.5 rounded-md text-xs bg-white dark:bg-[#141820] border border-amber-200 dark:border-amber-800/60 text-slate-900 dark:text-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void tryDecodeCf2Input(tokenInput)}
+                                className="px-3 py-1.5 rounded-md text-xs font-medium bg-amber-600 hover:bg-amber-500 text-white whitespace-nowrap"
+                              >
+                                Decodifica
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        <label className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                          <input
+                            type="checkbox"
+                            checked={rememberToken}
+                            onChange={(e) => setRememberToken(e.target.checked)}
+                            className="accent-blue-600"
+                          />
+                          <span>Ricorda e salva nel browser (gestore password + memoria locale)</span>
+                        </label>
+                        <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                          Sullo <strong>stesso link</strong> il token resta salvato anche se cambi account Google. Se <strong>remixi</strong> l&apos;app il link cambia e per sicurezza il browser isola i dati tra link diversi: usa lo stesso link fisso per ritrovarlo sempre subito.
+                        </p>
+                      </form>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {user && browserSaveMsg && (
+            <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+              {browserSaveMsg}
+            </p>
+          )}
+        </div>
+
+        {/* Step 2: One-click create repo & push */}
+        <div
+          className={`p-6 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#242A36] space-y-5 transition-opacity ${
+            user ? 'opacity-100' : 'opacity-55 pointer-events-none'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            <GitBranch className="w-5 h-5 text-blue-500" />
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              2. Crea la repository e pubblica
+            </h2>
+          </div>
+
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Nome repository su GitHub (se non esiste la crea da solo)
+              </label>
+              <input
+                type="text"
+                value={config.repo}
+                onChange={(e) =>
+                  updateCfg(
+                    'repo',
+                    e.target.value.replace(/\s+/g, '-').replace(/[^a-zA-Z0-9._-]/g, '')
+                  )
+                }
+                placeholder="mia-nuova-app"
+                className="w-full px-3.5 py-2.5 rounded-xl text-sm font-mono bg-slate-50 dark:bg-[#181C24] border border-slate-200 dark:border-[#2A3140] text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+              />
+            </div>
+
+            {repos.length > 0 && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Scegli una repository esistente:
+                </span>
+                {repos.slice(0, 10).map((r) => {
+                  const isSelected =
+                    config.repo.trim().toLowerCase() === r.name.toLowerCase();
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => {
+                        const next = {
+                          ...config,
+                          owner: r.owner.login,
+                          repo: r.name,
+                          branch: r.default_branch || 'main',
+                        };
+                        setConfig(next);
+                        onUpdateGitHubConfig(next);
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors ${
+                        isSelected
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-slate-100 dark:bg-[#1B212C] hover:bg-slate-200 dark:hover:bg-[#252C3B] text-slate-700 dark:text-slate-200 border-transparent'
+                      }`}
+                    >
+                      {r.name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-5 text-xs text-slate-600 dark:text-slate-300">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.isPrivate}
+                  onChange={(e) => updateCfg('isPrivate', e.target.checked)}
+                  className="accent-blue-600 rounded"
+                />
+                <span>Repository privato</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.includeVercelJson}
+                  onChange={(e) => updateCfg('includeVercelJson', e.target.checked)}
+                  className="accent-blue-600 rounded"
+                />
+                <span>Pronto per Vercel e PWA</span>
+              </label>
+            </div>
+          </div>
+
+          {error && <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
+          {progressMsg && (
+            <p className="text-xs text-blue-600 dark:text-blue-400">{progressMsg}</p>
+          )}
+
+          {(() => {
+            const matchedRepo = repos.find(
+              (r) => config.repo.trim() && r.name.toLowerCase() === config.repo.trim().toLowerCase()
+            );
+            const isUpdatingExisting = Boolean(matchedRepo || config.lastPushedAt);
+            const displayOwner = matchedRepo?.owner.login || config.owner || user?.login || '';
+            return (
+              <>
+                {isUpdatingExisting && config.repo.trim() && (
+                  <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/25 border border-blue-200 dark:border-blue-800/50 text-xs text-blue-800 dark:text-blue-300 flex items-center justify-between gap-2 flex-wrap">
+                    <span>
+                      Aggiornerà sempre la stessa repository{' '}
+                      <strong className="font-mono">
+                        {displayOwner ? `${displayOwner}/` : ''}
+                        {config.repo.trim()}
+                      </strong>{' '}
+                      mantenendo lo stesso link.
+                    </span>
+                    {matchedRepo && (
+                      <a
+                        href={matchedRepo.html_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 underline font-medium"
+                      >
+                        <span>Apri</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handlePublish}
+                  disabled={!user || pushing}
+                  className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white transition-colors"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>
+                    {pushing
+                      ? 'Caricamento in corso...'
+                      : isUpdatingExisting
+                        ? 'Aggiorna stessa repository su GitHub'
+                        : 'Crea / Carica su GitHub'}
+                  </span>
+                </button>
+              </>
+            );
+          })()}
+
+          {successInfo && (
+            <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-3">
+              <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                <Check className="w-4 h-4" />
+                <span>Tutto caricato su GitHub! Ultimo passo:</span>
+              </p>
+              <div className="flex flex-wrap gap-2.5">
+                <a
+                  href={successInfo.vercelImportUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 min-w-[180px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800"
+                >
+                  <span>Crea link su Vercel</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+                <a
+                  href={successInfo.repoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-medium bg-white dark:bg-[#18202B] border border-emerald-200 dark:border-emerald-800/60 text-slate-800 dark:text-slate-100"
+                >
+                  <span>Apri GitHub</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
