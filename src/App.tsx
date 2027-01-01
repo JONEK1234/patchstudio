@@ -11,14 +11,17 @@ import { ProjectManagerModal } from './components/ProjectManagerModal';
 import { TopBar } from './components/TopBar';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 
+const loadGitHubView = () => import('./components/GitHubView');
+const loadExportView = () => import('./components/ExportView');
+
 const CodeStudioView = lazy(() =>
   import('./components/CodeStudioView').then((m) => ({ default: m.CodeStudioView }))
 );
 const ExportView = lazy(() =>
-  import('./components/ExportView').then((m) => ({ default: m.ExportView }))
+  loadExportView().then((m) => ({ default: m.ExportView }))
 );
 const GitHubView = lazy(() =>
-  import('./components/GitHubView').then((m) => ({ default: m.GitHubView }))
+  loadGitHubView().then((m) => ({ default: m.GitHubView }))
 );
 const PwaView = lazy(() =>
   import('./components/PwaView').then((m) => ({ default: m.PwaView }))
@@ -177,6 +180,26 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // Prefetch commonly used tabs during idle time so switching to Pubblica/Scarica is instant
+  useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const prefetch = () => {
+      void loadGitHubView().catch(() => {});
+      void loadExportView().catch(() => {});
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(prefetch);
+      return () => {
+        if (typeof win.cancelIdleCallback === 'function') win.cancelIdleCallback(id);
+      };
+    }
+    const timer = globalThis.setTimeout(prefetch, 1200);
+    return () => globalThis.clearTimeout(timer);
   }, []);
 
   // Global bridge for iframe downloads ("Scarica foto" / blobs / <a download>) and persistent sandboxed localStorage
@@ -892,9 +915,22 @@ export default function App() {
     showToast('File PWA applicati al progetto.');
   };
 
-  const handleUpdateGitHubConfig = (github: GitHubConfig) => {
-    updateActiveProject((proj) => ({ ...proj, github }));
-  };
+  const handleUpdateGitHubConfig = useCallback(
+    (github: GitHubConfig) => {
+      updateActiveProject((proj) => ({ ...proj, github }));
+    },
+    [updateActiveProject]
+  );
+
+  const handleOpenProjectsModal = useCallback(() => setProjectModal('switch'), []);
+  const handleOpenCreateModal = useCallback(() => setProjectModal('create'), []);
+  const handleToggleTheme = useCallback(
+    () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')),
+    []
+  );
+  const handleReloadApp = useCallback(() => {
+    void flushPendingSaves().finally(() => window.location.reload());
+  }, []);
 
   const handleApplyGeneratedFiles = useCallback(
     (filesToUpsert: Array<{ path: string; content: string }>, label: string) => {
@@ -1379,12 +1415,10 @@ export default function App() {
         activeSection={activeSection}
         theme={theme}
         onSelectSection={setActiveSection}
-        onOpenProjects={() => setProjectModal('switch')}
-        onNewProject={() => setProjectModal('create')}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onReloadApp={() => {
-          void flushPendingSaves().finally(() => window.location.reload());
-        }}
+        onOpenProjects={handleOpenProjectsModal}
+        onNewProject={handleOpenCreateModal}
+        onToggleTheme={handleToggleTheme}
+        onReloadApp={handleReloadApp}
       />
 
       {activeSection === 'editor' && (

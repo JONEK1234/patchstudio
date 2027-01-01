@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { GitHubConfig, GitHubRepoSummary, GitHubUser, Project } from '../types';
 import { DEFAULT_CF2_SEED, decodeCf2, encodeCf2 } from '../utils/cf2Decoder';
 import { buildCf2ProjectIntegration } from '../utils/cf2Template';
@@ -37,14 +37,64 @@ interface GitHubViewProps {
   onApplyProjectFiles?: (files: Array<{ path: string; content: string }>, label: string) => void;
 }
 
-export function GitHubView({
+// Session-level cache so returning to the "Pubblica" tab is instantaneous (0ms network wait)
+let cachedGitHubSession: {
+  authMode: 'oauth' | 'token';
+  user: GitHubUser;
+  repos: GitHubRepoSummary[];
+  activeToken: string;
+  oauthConfigured: boolean;
+  cachedAt: number;
+} | null = null;
+const SESSION_CACHE_TTL_MS = 5 * 60 * 1000;
+const QUEUED_FILES_PREVIEW_LIMIT = 60;
+
+function formatVeidRome(isoTs: string, rawCode: string): string {
+  const d = new Date(isoTs);
+  if (!Number.isNaN(d.getTime())) {
+    try {
+      const parts = new Intl.DateTimeFormat('it-IT', {
+        timeZone: 'Europe/Rome',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      }).formatToParts(d);
+      const get = (t: string) => parts.find((p) => p.type === t)?.value || '00';
+      const hh = get('hour') === '24' ? '00' : get('hour');
+      return `veid ${get('day')}/${get('month')}/${get('year')} · ${hh}:${get('minute')}:${get('second')}`;
+    } catch {
+      // fallback below
+    }
+  }
+  const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?$/.exec(rawCode);
+  if (m) {
+    const [, yyyy, mm, dd, hh, min, ss] = m;
+    return `veid ${dd}/${mm}/${yyyy} · ${hh}:${min}${ss ? `:${ss}` : ''}`;
+  }
+  return `veid ${rawCode}`;
+}
+
+export const GitHubView = memo(function GitHubView({
   project,
   onUpdateGitHubConfig,
   onApplyProjectFiles,
 }: GitHubViewProps) {
-  const [authMode, setAuthMode] = useState<'none' | 'oauth' | 'token'>('none');
-  const [oauthConfigured, setOauthConfigured] = useState<boolean>(false);
-  const [checkingStatus, setCheckingStatus] = useState<boolean>(true);
+  const freshCache =
+    cachedGitHubSession && Date.now() - cachedGitHubSession.cachedAt < SESSION_CACHE_TTL_MS
+      ? cachedGitHubSession
+      : null;
+
+  const [authMode, setAuthMode] = useState<'none' | 'oauth' | 'token'>(
+    freshCache ? freshCache.authMode : 'none'
+  );
+  const [oauthConfigured, setOauthConfigured] = useState<boolean>(
+    freshCache ? freshCache.oauthConfigured : false
+  );
+  const [checkingStatus, setCheckingStatus] = useState<boolean>(!freshCache);
   const [connectingOAuth, setConnectingOAuth] = useState<boolean>(false);
 
   const safeGithub: GitHubConfig = project.github || {
@@ -56,16 +106,20 @@ export function GitHubView({
     includeVercelJson: true,
   };
 
-  const [user, setUser] = useState<GitHubUser | null>(null);
-  const [repos, setRepos] = useState<GitHubRepoSummary[]>([]);
+  const [user, setUser] = useState<GitHubUser | null>(freshCache ? freshCache.user : null);
+  const [repos, setRepos] = useState<GitHubRepoSummary[]>(freshCache ? freshCache.repos : []);
   const [config, setConfig] = useState<GitHubConfig>(safeGithub);
 
   // Offline/standalone token fallback
   const DEFAULT_TOKEN_EXAMPLE = '123';
-  const [showTokenFallback, setShowTokenFallback] = useState(false);
-  const [tokenAccountLabel, setTokenAccountLabel] = useState('PatchStudio GitHub');
-  const [tokenInput, setTokenInput] = useState(DEFAULT_TOKEN_EXAMPLE);
-  const [activeToken, setActiveToken] = useState('');
+  const [showTokenFallback, setShowTokenFallback] = useState(!freshCache);
+  const [tokenAccountLabel, setTokenAccountLabel] = useState(
+    freshCache?.user.login || 'PatchStudio GitHub'
+  );
+  const [tokenInput, setTokenInput] = useState(
+    freshCache?.activeToken || DEFAULT_TOKEN_EXAMPLE
+  );
+  const [activeToken, setActiveToken] = useState(freshCache ? freshCache.activeToken : '');
   const [rememberToken, setRememberToken] = useState(true);
   const [browserSaveMsg, setBrowserSaveMsg] = useState<string | null>(null);
   const [cf2DecodedMsg, setCf2DecodedMsg] = useState<string | null>(null);
@@ -84,7 +138,8 @@ export function GitHubView({
   const [pushing, setPushing] = useState(false);
   const [progressMsg, setProgressMsg] = useState('');
   const [uploadingLog, setUploadingLog] = useState<string[]>([]);
-  const [showQueuedFiles, setShowQueuedFiles] = useState(true);
+  const [showQueuedFiles, setShowQueuedFiles] = useState(false);
+  const [showAllQueuedFiles, setShowAllQueuedFiles] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successInfo, setSuccessInfo] = useState<{
     commitUrl: string;
@@ -171,11 +226,37 @@ export function GitHubView({
     setConfig(next);
   }, [project.id, project.github]);
 
-  const updateCfg = <K extends keyof GitHubConfig>(key: K, value: GitHubConfig[K]) => {
+  const configSyncTimerRef = useRef<number | null>(null);
+
+  const flushConfigSync = () => {
+    if (configSyncTimerRef.current !== null) {
+      window.clearTimeout(configSyncTimerRef.current);
+      configSyncTimerRef.current = null;
+      onUpdateGitHubConfig(configRef.current);
+    }
+  };
+
+  const updateCfg = <K extends keyof GitHubConfig>(
+    key: K,
+    value: GitHubConfig[K],
+    immediate = false
+  ) => {
     const next = { ...configRef.current, [key]: value };
     configRef.current = next;
     setConfig(next);
-    onUpdateGitHubConfig(next);
+    if (configSyncTimerRef.current !== null) {
+      window.clearTimeout(configSyncTimerRef.current);
+      configSyncTimerRef.current = null;
+    }
+    if (immediate) {
+      onUpdateGitHubConfig(next);
+    } else {
+      // Debounce propagating edits to App so typing never re-renders the whole workspace
+      configSyncTimerRef.current = window.setTimeout(() => {
+        configSyncTimerRef.current = null;
+        onUpdateGitHubConfig(configRef.current);
+      }, 280);
+    }
   };
 
   const fetchOAuthStatus = async () => {
@@ -247,7 +328,16 @@ export function GitHubView({
             if (reposType.includes('application/json')) {
               const reposData = (await reposRes.json()) as { repos: GitHubRepoSummary[] };
               if (isMountedRef.current) {
-                setRepos(Array.isArray(reposData.repos) ? reposData.repos : []);
+                const nextRepos = Array.isArray(reposData.repos) ? reposData.repos : [];
+                setRepos(nextRepos);
+                cachedGitHubSession = {
+                  authMode: 'oauth',
+                  user: data.user,
+                  repos: nextRepos,
+                  activeToken: '',
+                  oauthConfigured: Boolean(data.oauthConfigured),
+                  cachedAt: Date.now(),
+                };
               }
             }
           }
@@ -275,7 +365,13 @@ export function GitHubView({
 
   useEffect(() => {
     isMountedRef.current = true;
-    void fetchOAuthStatus();
+    const hasFresh =
+      cachedGitHubSession && Date.now() - cachedGitHubSession.cachedAt < SESSION_CACHE_TTL_MS;
+    if (!hasFresh) {
+      void fetchOAuthStatus();
+    } else if (!configRef.current.owner && cachedGitHubSession?.user.login) {
+      updateCfg('owner', cachedGitHubSession.user.login, true);
+    }
 
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
@@ -285,6 +381,7 @@ export function GitHubView({
         popupRef.current = null;
         setConnectingOAuth(false);
         setError(null);
+        cachedGitHubSession = null;
         void fetchOAuthStatus();
       } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
         stopPolling();
@@ -297,6 +394,7 @@ export function GitHubView({
     window.addEventListener('message', handleMessage);
     return () => {
       isMountedRef.current = false;
+      flushConfigSync();
       statusAbortRef.current?.abort();
       statusAbortRef.current = null;
       window.removeEventListener('message', handleMessage);
@@ -456,14 +554,23 @@ export function GitHubView({
       } else {
         setBrowserSaveMsg(null);
       }
+      const nextRepos = Array.isArray(userRepos) ? userRepos : [];
+      cachedGitHubSession = {
+        authMode: 'token',
+        user: ghUser,
+        repos: nextRepos,
+        activeToken: cleaned,
+        oauthConfigured,
+        cachedAt: Date.now(),
+      };
       setRememberToken(remember);
       setActiveToken(cleaned);
       setTokenAccountLabel(ghUser.login || 'PatchStudio GitHub');
       setUser(ghUser);
-      setRepos(Array.isArray(userRepos) ? userRepos : []);
+      setRepos(nextRepos);
       setAuthMode('token');
       if (!configRef.current.owner) {
-        updateCfg('owner', ghUser.login);
+        updateCfg('owner', ghUser.login, true);
       }
       return true;
     } catch (err) {
@@ -486,6 +593,7 @@ export function GitHubView({
         // ignore
       }
     }
+    cachedGitHubSession = null;
     clearGitHubToken();
     setActiveToken('');
     setTokenInput('');
@@ -510,11 +618,23 @@ export function GitHubView({
       return;
     }
 
-    // Pre-flight check so users get a clear filename instead of a cryptic GitHub 422 Push Protection error
+    // Fast substring pre-check before regex avoids heavy backtracking on large files
     const secretRe =
       /(?:ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|sk-[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16})/;
     const flaggedFiles = project.files
-      .filter((f) => !f.isBinary && secretRe.test(f.content))
+      .filter((f) => {
+        if (f.isBinary) return false;
+        const c = f.content;
+        if (
+          !c.includes('ghp_') &&
+          !c.includes('github_pat_') &&
+          !c.includes('sk-') &&
+          !c.includes('AKIA')
+        ) {
+          return false;
+        }
+        return secretRe.test(c);
+      })
       .map((f) => f.path);
     if (flaggedFiles.length > 0) {
       setError(
@@ -623,6 +743,30 @@ export function GitHubView({
           setRepos((prev) => [created, ...prev]);
         }
 
+        // Throttle progress/log updates so uploading dozens of files never floods React re-renders
+        const uploadedSet = new Set<string>();
+        let lastFlushTs = 0;
+        let pendingProgressMsg = '';
+        let progressFlushTimer: number | null = null;
+        const flushUploadUi = () => {
+          if (progressFlushTimer !== null) {
+            window.clearTimeout(progressFlushTimer);
+            progressFlushTimer = null;
+          }
+          if (!isMountedRef.current) return;
+          if (pendingProgressMsg) setProgressMsg(pendingProgressMsg);
+          setUploadingLog(Array.from(uploadedSet));
+          lastFlushTs = Date.now();
+        };
+        const scheduleUploadUi = () => {
+          const now = Date.now();
+          if (now - lastFlushTs >= 140) {
+            flushUploadUi();
+          } else if (progressFlushTimer === null) {
+            progressFlushTimer = window.setTimeout(flushUploadUi, 140);
+          }
+        };
+
         const result = await pushFilesToGitHub({
           token: activeToken,
           owner: targetOwner,
@@ -631,13 +775,16 @@ export function GitHubView({
           commitMessage: config.commitMessage || 'Pubblicazione da PatchStudio',
           files: project.files,
           includeVercelJson: config.includeVercelJson,
-          onProgress: setProgressMsg,
+          onProgress: (msg) => {
+            pendingProgressMsg = msg;
+            scheduleUploadUi();
+          },
           onFileUploaded: (uploadedPath) => {
-            setUploadingLog((prev) =>
-              prev.includes(uploadedPath) ? prev : [...prev, uploadedPath]
-            );
+            uploadedSet.add(uploadedPath);
+            scheduleUploadUi();
           },
         });
+        flushUploadUi();
 
         const nextCfg: GitHubConfig = {
           ...config,
@@ -666,6 +813,24 @@ export function GitHubView({
       setProgressMsg('');
     }
   };
+
+  const matchedRepo = useMemo(() => {
+    const trimmed = config.repo.trim().toLowerCase();
+    if (!trimmed) return undefined;
+    return repos.find((r) => r.name.toLowerCase() === trimmed);
+  }, [repos, config.repo]);
+
+  const formattedSuccessVeid = useMemo(() => {
+    if (!successInfo) return '';
+    return formatVeidRome(successInfo.veidTimestamp, successInfo.veidCode);
+  }, [successInfo]);
+
+  const visibleQueuedFiles = useMemo(() => {
+    if (showAllQueuedFiles || queuedFilesPreview.items.length <= QUEUED_FILES_PREVIEW_LIMIT) {
+      return queuedFilesPreview.items;
+    }
+    return queuedFilesPreview.items.slice(0, QUEUED_FILES_PREVIEW_LIMIT);
+  }, [queuedFilesPreview.items, showAllQueuedFiles]);
 
   const callbackUrl = `${window.location.origin}/auth/callback`;
 
@@ -1060,7 +1225,7 @@ export function GitHubView({
                 <input
                   type="checkbox"
                   checked={config.isPrivate}
-                  onChange={(e) => updateCfg('isPrivate', e.target.checked)}
+                  onChange={(e) => updateCfg('isPrivate', e.target.checked, true)}
                   className="accent-blue-600 rounded"
                 />
                 <span>Repository privato</span>
@@ -1069,7 +1234,7 @@ export function GitHubView({
                 <input
                   type="checkbox"
                   checked={config.includeVercelJson}
-                  onChange={(e) => updateCfg('includeVercelJson', e.target.checked)}
+                  onChange={(e) => updateCfg('includeVercelJson', e.target.checked, true)}
                   className="accent-blue-600 rounded"
                 />
                 <span>Pronto per Vercel e PWA</span>
@@ -1109,7 +1274,7 @@ export function GitHubView({
                     Ultima modifica: {queuedFilesPreview.latestLabel}
                   </p>
                 )}
-                {queuedFilesPreview.items.map((item) => (
+                {visibleQueuedFiles.map((item) => (
                   <div
                     key={item.path}
                     className="flex items-center justify-between gap-2 text-[11px] font-mono py-0.5"
@@ -1134,6 +1299,16 @@ export function GitHubView({
                     )}
                   </div>
                 ))}
+                {!showAllQueuedFiles &&
+                  queuedFilesPreview.items.length > QUEUED_FILES_PREVIEW_LIMIT && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllQueuedFiles(true)}
+                      className="w-full py-1.5 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                    >
+                      Mostra altri {queuedFilesPreview.items.length - QUEUED_FILES_PREVIEW_LIMIT} file
+                    </button>
+                  )}
               </div>
             )}
           </div>
@@ -1163,9 +1338,6 @@ export function GitHubView({
           )}
 
           {(() => {
-            const matchedRepo = repos.find(
-              (r) => config.repo.trim() && r.name.toLowerCase() === config.repo.trim().toLowerCase()
-            );
             const isUpdatingExisting = Boolean(matchedRepo || config.lastPushedAt);
             const displayOwner = matchedRepo?.owner.login || config.owner || user?.login || '';
             return (
@@ -1224,36 +1396,7 @@ export function GitHubView({
                   </span>
                 </p>
                 <span className="text-[10px] font-mono font-semibold tabular-nums px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200">
-                  {(() => {
-                    const d = new Date(successInfo.veidTimestamp);
-                    if (!Number.isNaN(d.getTime())) {
-                      try {
-                        const parts = new Intl.DateTimeFormat('it-IT', {
-                          timeZone: 'Europe/Rome',
-                          year: 'numeric',
-                          month: '2-digit',
-                          day: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          second: '2-digit',
-                          hour12: false,
-                        }).formatToParts(d);
-                        const get = (t: string) => parts.find((p) => p.type === t)?.value || '00';
-                        const hh = get('hour') === '24' ? '00' : get('hour');
-                        return `veid ${get('day')}/${get('month')}/${get('year')} · ${hh}:${get('minute')}:${get('second')}`;
-                      } catch {
-                        // fallback to raw code
-                      }
-                    }
-                    const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?$/.exec(
-                      successInfo.veidCode
-                    );
-                    if (m) {
-                      const [, yyyy, mm, dd, hh, min, ss] = m;
-                      return `veid ${dd}/${mm}/${yyyy} · ${hh}:${min}${ss ? `:${ss}` : ''}`;
-                    }
-                    return `veid ${successInfo.veidCode}`;
-                  })()}
+                  {formattedSuccessVeid}
                 </span>
               </div>
 
@@ -1431,4 +1574,4 @@ export function GitHubView({
       </div>
     </div>
   );
-}
+});
