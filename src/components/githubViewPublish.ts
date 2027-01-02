@@ -64,6 +64,12 @@ export async function executeGitHubPublish({
         })),
       }),
     });
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error(
+        'Server OAuth non attivo su questo deploy: usa il token GitHub per pubblicare.'
+      );
+    }
     const data = (await res.json()) as {
       owner?: string;
       repo?: string;

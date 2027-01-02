@@ -211,7 +211,13 @@ export function useCodeStudioIO({
     if (isLoadingSelfSource) return;
     setIsLoadingSelfSource(true);
     try {
-      const res = await fetch('/api/self/source');
+      const res = await fetch('/api/self/source', { cache: 'no-store' });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          'Endpoint sorgenti non attivo su questo deploy: aggiorna il repository su GitHub o carica lo ZIP del progetto.'
+        );
+      }
       const data = (await res.json()) as {
         ok?: boolean;
         name?: string;
@@ -240,10 +246,11 @@ export function useCodeStudioIO({
       }
     } catch (err) {
       pendingOpenSelfInPreviewRef.current = false;
+      const msg = err instanceof Error ? err.message : '';
       onShowToast(
-        err instanceof Error
-          ? err.message
-          : 'Lettura sorgenti non disponibile: carica lo ZIP della repository.'
+        msg && !/unexpected token|not valid json/i.test(msg)
+          ? msg
+          : 'Lettura sorgenti non disponibile su questo host: carica lo ZIP della repository.'
       );
     } finally {
       setIsLoadingSelfSource(false);

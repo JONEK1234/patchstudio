@@ -3,6 +3,10 @@
     "api/preview/bundle.ts": {
       "maxDuration": 30,
       "includeFiles": "node_modules/{react,react-dom,scheduler,lucide-react,esbuild,@esbuild}/**"
+    },
+    "api/self/source.ts": {
+      "maxDuration": 15,
+      "includeFiles": "{index.html,package.json,tsconfig.json,vite.config.ts,vite.single.config.ts,vercel.json,metadata.json,server.ts,.env.example,VERCEL_FIX_OK.md,VEid,src/**,server/**,api/**,public/manifest.json,public/sw.js,public/icon.svg,public/pwa-192x192.png,public/pwa-512x512.png,public/pwa-maskable-512x512.png,public/apple-touch-icon.png}"
     }
   },
   "rewrites": [

@@ -283,6 +283,10 @@ export function useGitHubAuth({
     setConnectingOAuth(true);
     try {
       const response = await fetch('/api/auth/url', { credentials: 'include' });
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('Login rapido OAuth non disponibile su questo deploy: usa il token GitHub.');
+      }
       const data = (await response.json()) as { url?: string; error?: string };
       if (!response.ok || !data.url) {
         throw new Error(data.error || 'Login rapido non ancora configurato.');
