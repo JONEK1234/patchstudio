@@ -313,7 +313,7 @@ export const GitHubAuthStep = memo(function GitHubAuthStep({
                         autoCapitalize="off"
                         autoCorrect="off"
                         onFocus={(e) => {
-                          if (tokenInput === DEFAULT_TOKEN_EXAMPLE) {
+                          if (e.target.value === DEFAULT_TOKEN_EXAMPLE) {
                             e.target.select();
                           }
                         }}

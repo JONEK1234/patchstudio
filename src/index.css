@@ -85,6 +85,37 @@
   overscroll-behavior: contain;
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.ps-safe-top {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+.ps-safe-bottom {
+  padding-bottom: max(0.875rem, env(safe-area-inset-bottom));
+}
+
+.ps-bottom-float {
+  bottom: max(1rem, calc(env(safe-area-inset-bottom) + 0.75rem));
+}
+
+@media (display-mode: standalone) {
+  .ps-safe-top {
+    padding-top: max(1.25rem, calc(env(safe-area-inset-top) + 0.5rem));
+  }
+
+  .ps-safe-bottom {
+    padding-bottom: max(1.125rem, calc(env(safe-area-inset-bottom) + 0.375rem));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

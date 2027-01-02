@@ -89,46 +89,55 @@ export const MobilePaneSwitcher = memo(function MobilePaneSwitcher({
   onResetAll,
 }: MobilePaneSwitcherProps) {
   return (
-    <div className="md:hidden h-10 px-3 flex items-center gap-1 bg-slate-50 dark:bg-[#11141A] border-b border-slate-200 dark:border-[#232833] shrink-0">
+    <div className="md:hidden h-11 px-3 flex items-stretch gap-4 bg-white dark:bg-[#0F1218] border-b border-slate-200/80 dark:border-[#1E232E] shrink-0">
       {(
         [
           { id: 'chat', label: 'Chat' },
           { id: 'preview', label: 'Anteprima' },
           { id: 'code', label: 'Codice' },
         ] as const
-      ).map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          title={
-            item.id === 'chat'
-              ? 'Doppio tocco: azzera tutti i progetti e svuota l’anteprima'
-              : undefined
-          }
-          onClick={() => {
-            if (item.id === 'chat') {
-              const now = Date.now();
-              const elapsed = now - lastChatTapRef.current;
-              if (mobilePane === 'chat' && elapsed > 40 && elapsed < 420) {
-                lastChatTapRef.current = 0;
-                onResetAll();
-                return;
-              }
-              lastChatTapRef.current = now;
-            } else {
-              lastChatTapRef.current = 0;
+      ).map((item) => {
+        const active = mobilePane === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            title={
+              item.id === 'chat'
+                ? 'Doppio tocco: azzera tutti i progetti e svuota l’anteprima'
+                : undefined
             }
-            setMobilePane(item.id);
-          }}
-          className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-colors ${
-            mobilePane === item.id
-              ? 'bg-white dark:bg-[#252C39] text-slate-900 dark:text-white shadow-sm'
-              : 'text-slate-600 dark:text-slate-400'
-          }`}
-        >
-          {item.label}
-        </button>
-      ))}
+            onClick={() => {
+              if (item.id === 'chat') {
+                const now = Date.now();
+                const elapsed = now - lastChatTapRef.current;
+                if (mobilePane === 'chat' && elapsed > 40 && elapsed < 420) {
+                  lastChatTapRef.current = 0;
+                  onResetAll();
+                  return;
+                }
+                lastChatTapRef.current = now;
+              } else {
+                lastChatTapRef.current = 0;
+              }
+              setMobilePane(item.id);
+            }}
+            className={`flex-1 relative text-xs font-semibold transition-colors whitespace-nowrap ${
+              active
+                ? 'text-slate-900 dark:text-white'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            {item.label}
+            {active && (
+              <span
+                aria-hidden="true"
+                className="absolute bottom-0 left-3 right-3 h-[2px] rounded-t bg-blue-600 dark:bg-blue-500"
+              />
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 });

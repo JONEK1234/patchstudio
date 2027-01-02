@@ -245,7 +245,7 @@ export const CodeStudioView = memo(function CodeStudioView({
 
   return (
     <main className="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-[#F6F7F9] dark:bg-[#0C0E12]">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 sm:pt-7 ps-safe-bottom space-y-5">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div className="space-y-1">
             <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">

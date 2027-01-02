@@ -79,7 +79,7 @@ export const AssistantThreadView = memo(function AssistantThreadView({
   return (
     <div
       ref={chatScrollRef}
-      className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-5 space-y-4"
+      className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 py-4 space-y-3"
     >
       {/* Clear onboarding when empty */}
       {!session && messages.length === 0 && (
@@ -101,9 +101,9 @@ export const AssistantThreadView = memo(function AssistantThreadView({
       {messages.map((msg) => (
         <div
           key={msg.id}
-          className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#161A22] border border-slate-200/80 dark:border-[#232936] space-y-1.5"
+          className="p-3.5 rounded-xl bg-slate-50/90 dark:bg-[#141821] border border-slate-200/80 dark:border-[#202633] space-y-1.5"
         >
-          <p className="text-xs font-medium text-slate-800 dark:text-slate-100 leading-relaxed">
+          <p className="text-[13px] font-medium text-slate-800 dark:text-slate-100 leading-relaxed">
             {msg.text}
           </p>
           {msg.appliedFiles && msg.appliedFiles.length > 0 && (

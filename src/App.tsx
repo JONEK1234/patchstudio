@@ -265,6 +265,10 @@ export default function App() {
                 onOpenLastDiff={fileActions.handleOpenLastDiff}
                 onRestoreHistory={projectActions.handleRestoreHistory}
                 onUploadFiles={fileActions.handleUploadFiles}
+                onClearMessages={() => {
+                  updateActiveProject((proj) => ({ ...proj, messages: [] }));
+                  showToast('Chat pulita (i file del progetto restano salvi).');
+                }}
                 prefillRequest={prefillBridge}
                 onConsumePrefill={() => setPrefillBridge(null)}
               />
@@ -439,13 +443,13 @@ export default function App() {
       <MobileSaveSheet payload={pendingDownload} onClose={() => setPendingDownload(null)} onToast={showToast} />
 
       {!isOnline && (
-        <div role="status" className="fixed bottom-4 left-4 z-50 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-medium shadow-lg">
+        <div role="status" className="fixed left-4 z-50 ps-bottom-float flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-medium shadow-lg">
           <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
           <span>Modalità offline attiva — dati locali disponibili</span>
         </div>
       )}
       {toast && (
-        <div role="status" className="fixed bottom-4 right-4 z-50 px-4 py-2.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium shadow-lg">
+        <div role="status" className="fixed right-4 z-50 ps-bottom-float px-4 py-2.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium shadow-lg">
           {toast}
         </div>
       )}

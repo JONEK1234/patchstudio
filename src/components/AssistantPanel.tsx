@@ -1,4 +1,4 @@
-import { History, RotateCcw } from 'lucide-react';
+import { History, RotateCcw, Trash2 } from 'lucide-react';
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Project, ProjectFile, PromptMode } from '../types';
 import {
@@ -19,26 +19,17 @@ import { triggerFileDownload } from '../utils/storage';
 import { AssistantComposer } from './AssistantComposer';
 import { AssistantHistoryView } from './AssistantHistoryView';
 import { AssistantThreadView } from './AssistantThreadView';
-import {
-  ActiveBridgeSession,
-  RelayStep,
-  buildToolReplyStep,
-  copyTextSafely,
-} from './assistantTypes';
+import { ActiveBridgeSession, RelayStep, buildToolReplyStep, copyTextSafely } from './assistantTypes';
 
 interface AssistantPanelProps {
   project: Project;
   attachedError: string;
   onClearAttachedError: () => void;
-  onInspectPatch: (
-    rawResponse: string,
-    userRequest: string,
-    mode: PromptMode,
-    options?: { autoApply?: boolean; note?: string }
-  ) => boolean;
+  onInspectPatch: (rawResponse: string, userRequest: string, mode: PromptMode, options?: { autoApply?: boolean; note?: string }) => boolean;
   onOpenLastDiff: (historyId: string) => void;
   onRestoreHistory: (historyId: string, toPrevious: boolean) => void;
   onUploadFiles: (fileList: FileList) => void;
+  onClearMessages?: () => void;
   prefillRequest?: { id: number; text: string; filePaths?: string[] } | null;
   onConsumePrefill?: () => void;
 }
@@ -51,6 +42,7 @@ export const AssistantPanel = memo(function AssistantPanel({
   onOpenLastDiff,
   onRestoreHistory,
   onUploadFiles,
+  onClearMessages,
   prefillRequest,
   onConsumePrefill,
 }: AssistantPanelProps) {
@@ -412,6 +404,11 @@ export const AssistantPanel = memo(function AssistantPanel({
             >
               <RotateCcw className="w-3 h-3" />
               <span>Annulla</span>
+            </button>
+          )}
+          {onClearMessages && project.messages.length > 0 && !showHistory && (
+            <button type="button" onClick={onClearMessages} title="Pulisci messaggi (i file restano salvi)" aria-label="Pulisci chat" className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:text-rose-500 hover:bg-slate-100 dark:hover:bg-[#1C212C] transition-colors">
+              <Trash2 className="w-3.5 h-3.5" />
             </button>
           )}
           <button

@@ -10,28 +10,103 @@ const IDB_VERSION = 1;
 const IDB_STORE = 'kv';
 const IDB_PROJECTS_KEY = 'projects';
 const IDB_ACTIVE_KEY = 'activeProjectId';
-const LS_MIRROR_MAX_BYTES = 3_000_000;
+const LS_MIRROR_MAX_BYTES = 1_500_000;
+const MAX_STORED_MESSAGES = 30;
+const MAX_HYDRATED_HISTORY_BYTES = 6 * 1024 * 1024;
 
 export interface SaveResult {
   ok: boolean;
   engine: 'indexeddb' | 'localstorage' | 'failed';
 }
 
+function isStaleArtifactPath(filePath: string): boolean {
+  const lower = (filePath || '').replace(/\\/g, '/').toLowerCase();
+  return (
+    /(^|\/)\.aistudio(\/|$)/.test(lower) ||
+    /(^|\/)\.tempmediastorage(\/|$)/.test(lower) ||
+    /(^|\/)\.system_generated(\/|$)/.test(lower) ||
+    /(^|\/)__macosx(\/|$)/.test(lower) ||
+    /(^|\/)node_modules(\/|$)/.test(lower) ||
+    /(^|\/)\.git(\/|$)/.test(lower)
+  );
+}
+
+function estimateListBytes(list: Array<{ path?: string; content?: string }>): number {
+  let total = 0;
+  for (let i = 0; i < list.length; i++) {
+    total += (list[i]?.path?.length || 0) + (list[i]?.content?.length || 0) + 64;
+  }
+  return total;
+}
+
+function sanitizeProjectForMobile(p: Project): Project {
+  const cleanFiles = p.files.filter((f) => f && typeof f.path === 'string' && !isStaleArtifactPath(f.path));
+  const filesBytes = estimateListBytes(cleanFiles);
+  const maxHistory =
+    cleanFiles.length > 40 || filesBytes > 2 * 1024 * 1024
+      ? 1
+      : cleanFiles.length > 20 || filesBytes > 1 * 1024 * 1024
+        ? 2
+        : 6;
+
+  const rawHistory = Array.isArray(p.history) ? p.history : [];
+  const keptHistory: Project['history'] = [];
+  let histBytes = 0;
+  for (let i = rawHistory.length - 1; i >= 0 && keptHistory.length < maxHistory; i--) {
+    const h = rawHistory[i];
+    if (!h || !Array.isArray(h.snapshot) || !Array.isArray(h.previousSnapshot)) continue;
+    const itemBytes = estimateListBytes(h.snapshot) + estimateListBytes(h.previousSnapshot);
+    if (keptHistory.length > 0 && histBytes + itemBytes > MAX_HYDRATED_HISTORY_BYTES) break;
+    histBytes += itemBytes;
+    keptHistory.unshift(h);
+  }
+
+  const rawMsgs = Array.isArray(p.messages) ? p.messages : [];
+  const dedupedMsgs: Project['messages'] = [];
+  for (const m of rawMsgs) {
+    if (!m || typeof m.text !== 'string') continue;
+    const prev = dedupedMsgs[dedupedMsgs.length - 1];
+    if (
+      prev &&
+      prev.role === 'system' &&
+      m.role === 'system' &&
+      prev.text === m.text &&
+      /^Importat[io]\s+\d+\s+file/i.test(m.text)
+    ) {
+      dedupedMsgs[dedupedMsgs.length - 1] = m;
+      continue;
+    }
+    dedupedMsgs.push(m);
+  }
+  const cleanMessages = dedupedMsgs.slice(-MAX_STORED_MESSAGES);
+
+  if (
+    cleanFiles.length === p.files.length &&
+    keptHistory.length === rawHistory.length &&
+    cleanMessages.length === rawMsgs.length
+  ) {
+    return p;
+  }
+  return { ...p, files: cleanFiles, history: keptHistory, messages: cleanMessages };
+}
+
 function filterRealProjects(parsed: unknown): Project[] {
   if (!Array.isArray(parsed) || parsed.length === 0) return [];
-  return (parsed as Project[]).filter(
-    (p) =>
-      p &&
-      typeof p === 'object' &&
-      typeof p.id === 'string' &&
-      Array.isArray(p.files) &&
-      !(
-        p.name === 'Piano Giornaliero' &&
-        Array.isArray(p.history) &&
-        p.history.length === 0 &&
-        p.files.some((f) => f.path === 'data.js')
-      )
-  );
+  return (parsed as Project[])
+    .filter(
+      (p) =>
+        p &&
+        typeof p === 'object' &&
+        typeof p.id === 'string' &&
+        Array.isArray(p.files) &&
+        !(
+          p.name === 'Piano Giornaliero' &&
+          Array.isArray(p.history) &&
+          p.history.length === 0 &&
+          p.files.some((f) => f.path === 'data.js')
+        )
+    )
+    .map(sanitizeProjectForMobile);
 }
 
 function openWorkspaceDb(): Promise<IDBDatabase> {

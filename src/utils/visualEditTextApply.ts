@@ -7,80 +7,27 @@ import {
   escapeHtmlAttr,
   escapeHtmlText,
   escapeJsxText,
-  escapeRegExp,
   escapeStringForQuote,
   extractAttrValue,
   findStringLiteralCandidates,
   findTagTextCandidates,
-  getIgnoredTagRanges,
   getTextFilePriority,
   isEditableTextFile,
-  isInsideRanges,
   normalizeWs,
-  preserveEdgeWhitespace,
-  scoreContext,
 } from './visualEditTextHelpers';
 
-function findReactInitializerReplacement(
-  content: string,
-  stateVarName: string,
-  oldText: string,
-  newText: string
-): { start: number; end: number; replacement: string; score: number } | null {
-  const escapedVar = escapeRegExp(stateVarName);
-  // Match: const [varName, set...] = useState('oldText') or useState(CONST_NAME)
-  const useStateLiteralRe = new RegExp(
-    `\\bconst\\s*\\[\\s*${escapedVar}\\s*,[^\\]]*\\]\\s*=\\s*useState(?:<[^>]+>)?\\(\\s*(["'\`])((?:\\\\.|(?!\\1)[^\\\\\\r\\n])*)\\1\\s*\\)`
-  );
-  const litMatch = useStateLiteralRe.exec(content);
-  if (litMatch) {
-    const q = litMatch[1];
-    const inner = litMatch[2];
-    if (!oldText || inner === oldText || normalizeWs(inner) === normalizeWs(oldText)) {
-      const qPos = litMatch[0].indexOf(q) + 1;
-      return {
-        start: litMatch.index + qPos,
-        end: litMatch.index + qPos + inner.length,
-        replacement: escapeStringForQuote(newText, q),
-        score: 42,
-      };
-    }
-  }
-
-  // Match: const [varName, set...] = useState(CONST_NAME) -> const CONST_NAME = 'oldText'
-  const useStateIdentRe = new RegExp(
-    `\\bconst\\s*\\[\\s*${escapedVar}\\s*,[^\\]]*\\]\\s*=\\s*useState(?:<[^>]+>)?\\(\\s*([A-Za-z_$][\\w$]*)\\s*\\)`
-  );
-  const idMatch = useStateIdentRe.exec(content);
-  if (idMatch) {
-    const constName = idMatch[1];
-    const constRe = new RegExp(
-      `\\b(?:const|let|var)\\s+${escapeRegExp(constName)}\\s*(?::[^=]+)?=\\s*(["'\`])((?:\\\\.|(?!\\1)[^\\\\\\r\\n])*)\\1`
-    );
-    const cm = constRe.exec(content);
-    if (cm) {
-      const q = cm[1];
-      const inner = cm[2];
-      if (!oldText || inner === oldText || normalizeWs(inner) === normalizeWs(oldText)) {
-        const qPos = cm[0].indexOf(q) + 1;
-        return {
-          start: cm.index + qPos,
-          end: cm.index + qPos + inner.length,
-          replacement: escapeStringForQuote(newText, q),
-          score: 40,
-        };
-      }
-    }
-  }
-
-  return null;
-}
+import {
+  findCrossFileReactInitializer,
+  findOpeningTags,
+  hasAnyValueAttribute,
+} from './jsxTagScanner';
 
 function findInputFieldCandidates(
-  file: ProjectFile,
+  allFiles: ProjectFile[],
   fileIndex: number,
   payload: VisualTextEditPayload
 ): TextCandidate[] {
+  const file = allFiles[fileIndex];
   if (!/\.(html|htm|tsx|jsx|vue|svelte)$/i.test(file.path)) return [];
   const isJsx = /\.(tsx|jsx)$/i.test(file.path);
   const content = file.content;
@@ -88,11 +35,12 @@ function findInputFieldCandidates(
   const candidates: TextCandidate[] = [];
 
   if (targetTag === 'textarea') {
-    const re = /<textarea\b([^>]*)>([\s\S]*?)<\/textarea>/gi;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(content)) !== null) {
-      const attrs = m[1];
-      const inner = m[2];
+    const tags = findOpeningTags(content, 'textarea');
+    for (const tag of tags) {
+      const attrs = tag.attrs;
+      const closeIdx = tag.selfClosing ? -1 : content.toLowerCase().indexOf('</textarea', tag.end);
+      const inner = closeIdx !== -1 ? content.slice(tag.end, closeIdx) : '';
+
       let score = 10;
       if (payload.id) {
         const idAttr = extractAttrValue(attrs, 'id');
@@ -113,31 +61,30 @@ function findInputFieldCandidates(
 
       const reactVal = isJsx ? /\b(?:value|defaultValue)\s*=\s*\{\s*([A-Za-z_$][\w$]*)\s*\}/.exec(attrs) : null;
       if (reactVal) {
-        const initHit = findReactInitializerReplacement(content, reactVal[1], payload.oldText, payload.newText);
+        const initHit = findCrossFileReactInitializer(allFiles, fileIndex, reactVal[1], payload.oldText, payload.newText);
         if (initHit) {
           candidates.push({
             start: initHit.start,
             end: initHit.end,
-            fileIndex,
+            fileIndex: initHit.fileIndex,
             matchType: 'input-attr',
             score: score + initHit.score,
             replacement: initHit.replacement,
           });
-          continue;
         }
+        // Never overwrite a controlled value={...} with a duplicate defaultValue
+        continue;
       }
 
       const attrVal = extractAttrValue(attrs, 'value') || extractAttrValue(attrs, 'defaultValue');
       if (attrVal) {
         if (payload.oldText && decodeHtmlEntities(attrVal.value) === payload.oldText) score += 18;
-        const attrStart = m.index + '<textarea'.length + attrVal.valStart;
-        const attrEnd = m.index + '<textarea'.length + attrVal.valEnd;
         const repl = attrVal.isJsxExpr
           ? escapeStringForQuote(payload.newText, attrVal.quote)
           : escapeHtmlAttr(payload.newText, attrVal.quote);
         candidates.push({
-          start: attrStart,
-          end: attrEnd,
+          start: tag.attrsStart + attrVal.valStart,
+          end: tag.attrsStart + attrVal.valEnd,
           fileIndex,
           matchType: 'input-attr',
           score: score + 6,
@@ -146,15 +93,16 @@ function findInputFieldCandidates(
         continue;
       }
 
+      if (hasAnyValueAttribute(attrs)) continue;
+      if (closeIdx === -1) continue;
+
       if (payload.oldText && normalizeWs(decodeHtmlEntities(inner)) === normalizeWs(payload.oldText)) {
         score += 18;
       }
-      const openEnd = m.index + m[0].indexOf('>') + 1;
-      const closeStart = openEnd + inner.length;
       const repl = isJsx ? escapeJsxText(payload.newText) : escapeHtmlText(payload.newText);
       candidates.push({
-        start: openEnd,
-        end: closeStart,
+        start: tag.end,
+        end: closeIdx,
         fileIndex,
         matchType: 'input-attr',
         score,
@@ -164,12 +112,10 @@ function findInputFieldCandidates(
     return candidates;
   }
 
-  // <input ...>
-  const inputRe = /<input\b([^>]*?)(\/?)>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = inputRe.exec(content)) !== null) {
-    const attrs = m[1];
-    const selfClose = m[2];
+  // <input ...> using brace-, quote-, and comment-aware scanner
+  const inputTags = findOpeningTags(content, 'input');
+  for (const tag of inputTags) {
+    const attrs = tag.attrs;
     const typeAttr = extractAttrValue(attrs, 'type');
     const typeLower = (typeAttr?.value || 'text').toLowerCase();
     if (/^(button|submit|reset|checkbox|radio|file|hidden|image|range|color)$/.test(typeLower)) {
@@ -197,23 +143,22 @@ function findInputFieldCandidates(
       for (const c of classes) if (attrs.includes(c)) score += 3;
     }
 
-    const attrsOffset = m.index + '<input'.length;
-
-    // 1. Check React controlled value={stateVar} / defaultValue={stateVar}
+    // 1. Check React controlled value={stateOrProp} / defaultValue={stateOrProp} across all project files
     const reactVal = isJsx ? /\b(?:value|defaultValue)\s*=\s*\{\s*([A-Za-z_$][\w$]*)\s*\}/.exec(attrs) : null;
     if (reactVal) {
-      const initHit = findReactInitializerReplacement(content, reactVal[1], payload.oldText, payload.newText);
+      const initHit = findCrossFileReactInitializer(allFiles, fileIndex, reactVal[1], payload.oldText, payload.newText);
       if (initHit) {
         candidates.push({
           start: initHit.start,
           end: initHit.end,
-          fileIndex,
+          fileIndex: initHit.fileIndex,
           matchType: 'input-attr',
           score: score + initHit.score,
           replacement: initHit.replacement,
         });
-        continue;
       }
+      // Never inject defaultValue="..." onto a controlled React <input value={...} />
+      continue;
     }
 
     // 2. Existing static value / defaultValue attribute
@@ -226,8 +171,8 @@ function findInputFieldCandidates(
         ? escapeStringForQuote(payload.newText, valAttr.quote)
         : escapeHtmlAttr(payload.newText, valAttr.quote);
       candidates.push({
-        start: attrsOffset + valAttr.valStart,
-        end: attrsOffset + valAttr.valEnd,
+        start: tag.attrsStart + valAttr.valStart,
+        end: tag.attrsStart + valAttr.valEnd,
         fileIndex,
         matchType: 'input-attr',
         score: score + 8,
@@ -236,11 +181,14 @@ function findInputFieldCandidates(
       continue;
     }
 
-    // 3. No value attribute at all: insert value="..." or defaultValue="..." right before > / />
+    // 3. Safety guard: if any other value={...} / defaultValue={...} expression exists, never duplicate it
+    if (hasAnyValueAttribute(attrs)) continue;
+
+    // 4. Genuine uncontrolled input with no value attribute: safely insert right before `>` or `/>`
     if (payload.id || payload.inputName || payload.inputPlaceholder || score >= 14) {
       const attrName = isJsx ? 'defaultValue' : 'value';
       const escaped = escapeHtmlAttr(payload.newText, '"');
-      const insertPos = m.index + m[0].length - selfClose.length - 1;
+      const insertPos = tag.attrsEnd;
       const needsLeadingSpace = attrs.length > 0 && !/\s$/.test(attrs);
       candidates.push({
         start: insertPos,
@@ -248,7 +196,7 @@ function findInputFieldCandidates(
         fileIndex,
         matchType: 'input-attr',
         score,
-        replacement: `${needsLeadingSpace ? ' ' : ''}${attrName}="${escaped}"`,
+        replacement: `${needsLeadingSpace ? ' ' : ''}${attrName}="${escaped}" `,
       });
     }
   }
@@ -298,7 +246,7 @@ export function applyVisualTextEdit(
   if (isInput) {
     const allInputHits: TextCandidate[] = [];
     for (const { f, idx } of editableIndices) {
-      const hits = findInputFieldCandidates(f, idx, payload);
+      const hits = findInputFieldCandidates(files, idx, payload);
       allInputHits.push(...hits);
     }
     if (allInputHits.length > 0) {

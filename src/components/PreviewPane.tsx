@@ -12,8 +12,9 @@ import {
   isReactViteProject,
 } from '../utils/bundler';
 import { loadProjectIframeStorage } from '../utils/iphoneDownload';
+import { PreviewStageFrame } from './PreviewStageFrame';
+import { prepareHtmlForViewportMode } from '../utils/htmlViewport';
 import {
-  buildVisualEditorScript,
   VisualImageEditPayload,
   VisualTextEditPayload,
 } from '../utils/visualEditEngine';
@@ -35,12 +36,6 @@ interface PreviewPaneProps {
   onVisualTextEdit?: (payload: VisualTextEditPayload) => void;
   onVisualImageReplace?: (payload: VisualImageEditPayload, file: File) => void;
 }
-
-const VIEWPORT_WIDTH: Record<PreviewViewport, string> = {
-  desktop: '100%',
-  tablet: '768px',
-  mobile: '390px',
-};
 
 const MAX_VISUAL_IMAGE_BYTES = 6 * 1024 * 1024;
 
@@ -167,12 +162,13 @@ export const PreviewPane = memo(function PreviewPane({
       return buildVitePreviewFallback(files, projectName);
     }
     const persistedStorage = projectId ? loadProjectIframeStorage(projectId) : {};
-    return buildSingleFileHtml(files, {
+    const html = buildSingleFileHtml(files, {
       forPreview: true,
       titleFallback: projectName,
       persistedStorage,
     });
-  }, [files, projectName, hasFiles, isReactVite, reactViewMode, projectId]);
+    return prepareHtmlForViewportMode(html, viewport === 'desktop' ? 'desktop' : 'mobile');
+  }, [files, projectName, hasFiles, isReactVite, reactViewMode, projectId, viewport]);
 
   const liveSrcDoc = isReactVite
     ? reactViewMode === 'live'
@@ -435,26 +431,10 @@ export const PreviewPane = memo(function PreviewPane({
           </div>
         )}
 
-      {/* Sandboxed live iframe */}
-      <div className="flex-1 min-h-0 flex items-stretch justify-center overflow-hidden p-2 sm:p-3">
-        <div
-          style={{ width: VIEWPORT_WIDTH[viewport], maxWidth: '100%' }}
-          className={`relative h-full min-h-0 bg-white dark:bg-[#0D1118] overflow-hidden ${
-            viewport !== 'desktop'
-              ? 'rounded-xl border border-slate-300 dark:border-[#2C3341] shadow-xl'
-              : 'rounded-lg border border-slate-200 dark:border-[#232833]'
-          }`}
-        >
-          {isReactVite && reactViewMode === 'live' && bundleState.loading && (
-            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-white/92 dark:bg-[#0D1118]/92">
-              <Loader2 className="w-5 h-5 text-blue-600 dark:text-blue-400 animate-spin" />
-              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                Avvio anteprima live…
-              </span>
-            </div>
-          )}
-
-          {isReactVite && reactViewMode === 'live' && bundleState.error && !bundleState.loading ? (
+      {/* Adaptive browser stage: true scaled Desktop/Tablet or edge-to-edge Mobile */}
+      {isReactVite && reactViewMode === 'live' && bundleState.error && !bundleState.loading ? (
+        <div className="flex-1 min-h-0 flex items-stretch justify-center overflow-hidden p-2 sm:p-3">
+          <div className="relative w-full h-full min-h-0 bg-white dark:bg-[#0D1118] overflow-hidden rounded-lg border border-slate-200/90 dark:border-[#1E232E]">
             <PreviewBundleError
               projectName={projectName}
               fileCount={files.length}
@@ -465,19 +445,27 @@ export const PreviewPane = memo(function PreviewPane({
               onRefresh={onRefresh}
               onSwitchToStructure={() => setReactViewMode('structure')}
             />
-          ) : (
-            <iframe
-              ref={iframeRef}
-              key={`${refreshKey}_${reactViewMode}_${isReactVite ? 'r' : 'v'}`}
-              title={`Anteprima live di ${projectName}`}
-              srcDoc={activeSrcDoc}
-              sandbox="allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox"
-              onLoad={() => sendEditModeToIframe(editModeRef.current && canVisualEdit)}
-              className="block w-full h-full border-0 bg-white"
-            />
-          )}
+          </div>
         </div>
-      </div>
+      ) : (
+        <PreviewStageFrame
+          viewport={viewport}
+          iframeRef={iframeRef}
+          iframeKey={`${refreshKey}_${reactViewMode}_${isReactVite ? 'r' : 'v'}_${viewport}`}
+          title={`Anteprima live di ${projectName}`}
+          srcDoc={activeSrcDoc}
+          onLoad={() => sendEditModeToIframe(editModeRef.current && canVisualEdit)}
+        >
+          {isReactVite && reactViewMode === 'live' && bundleState.loading && (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-white/92 dark:bg-[#0D1118]/92">
+              <Loader2 className="w-5 h-5 text-blue-600 dark:text-blue-400 animate-spin" />
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Avvio anteprima live…
+              </span>
+            </div>
+          )}
+        </PreviewStageFrame>
+      )}
 
       <PreviewConsoleDrawer
         consoleOpen={consoleOpen}

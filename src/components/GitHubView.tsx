@@ -173,7 +173,7 @@ export const GitHubView = memo(function GitHubView({
   );
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 sm:p-8 bg-slate-50 dark:bg-[#0C0E12]">
+    <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-8 pt-5 sm:pt-8 ps-safe-bottom bg-slate-50 dark:bg-[#0C0E12]">
       <div className="max-w-2xl mx-auto space-y-6">
         <div className="space-y-1.5">
           <h1 className="text-2xl font-semibold text-slate-900 dark:text-white tracking-tight">

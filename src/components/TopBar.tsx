@@ -1,5 +1,5 @@
-import { memo } from 'react';
 import { ChevronDown, FolderKanban, Moon, Plus, Sun } from 'lucide-react';
+import { memo } from 'react';
 import { Project, WorkspaceSection } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -87,61 +87,84 @@ export const TopBar = memo(function TopBar({
       window.location.reload();
     }
   };
-  const veidParts = VEID_PARTS;
-  const veidTitle = VEID_TITLE;
 
   return (
-    <header className="min-h-14 shrink-0 flex items-center justify-between gap-2 sm:gap-4 px-3 sm:px-5 pt-[env(safe-area-inset-top)] bg-white dark:bg-[#11141A] border-b border-slate-200 dark:border-[#232833] overflow-hidden">
-      {/* Zone 1: Brand + active project breadcrumb */}
-      <div className="flex items-center gap-2 min-w-0 shrink">
-        <div
-          role="button"
-          tabIndex={0}
-          onDoubleClick={triggerReload}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-              triggerReload();
-            }
-          }}
-          title={veidTitle}
-          className="flex flex-col justify-center shrink-0 select-none cursor-pointer hover:opacity-80 transition-opacity leading-none"
-        >
-          <span className="text-sm sm:text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-            PatchStudio
-          </span>
-          {veidParts && (
-            <span className="mt-0.5 flex items-center gap-1 text-[8px] sm:text-[9px] font-mono tabular-nums tracking-tight whitespace-nowrap leading-none text-slate-400 dark:text-slate-500">
-              <span>veid</span>
-              <span className="text-slate-500 dark:text-slate-400">{veidParts.date}</span>
-              {veidParts.time && (
-                <>
-                  <span aria-hidden="true" className="opacity-60">·</span>
-                  <span className="font-semibold text-slate-600 dark:text-slate-300">
-                    {veidParts.time}
-                  </span>
-                </>
-              )}
+    <header className="shrink-0 flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-6 px-3 sm:px-5 pb-2 md:pb-0 md:min-h-[58px] ps-safe-top bg-white dark:bg-[#0F1218] border-b border-slate-200/80 dark:border-[#1E232E]">
+      {/* Row 1 (mobile) / Left + Right wrapper (desktop uses contents) */}
+      <div className="flex items-center justify-between gap-2 md:contents">
+        {/* Brand + active project breadcrumb */}
+        <div className="flex items-center gap-2 min-w-0 shrink">
+          <div
+            role="button"
+            tabIndex={0}
+            onDoubleClick={triggerReload}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                triggerReload();
+              }
+            }}
+            title={VEID_TITLE}
+            className="flex flex-col justify-center shrink-0 select-none cursor-pointer hover:opacity-80 transition-opacity leading-none"
+          >
+            <span className="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+              PatchStudio
             </span>
-          )}
+            {VEID_PARTS && (
+              <span className="mt-1 flex items-center gap-1 text-[9px] font-mono tabular-nums tracking-tight whitespace-nowrap leading-none text-slate-400 dark:text-slate-500">
+                <span>{VEID_PARTS.date}</span>
+                {VEID_PARTS.time && (
+                  <>
+                    <span aria-hidden="true" className="opacity-50">·</span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {VEID_PARTS.time}
+                    </span>
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+          <span className="hidden sm:inline text-slate-300 dark:text-slate-700 select-none" aria-hidden="true">
+            /
+          </span>
+          <button
+            type="button"
+            onClick={onOpenProjects}
+            className="flex items-center gap-1.5 px-2 py-1.5 min-h-[36px] rounded-lg text-xs sm:text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181D27] transition-colors max-w-[120px] sm:max-w-[190px] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 min-w-0"
+            title="Gestisci o cambia progetto"
+          >
+            <FolderKanban className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <span className="truncate hidden sm:inline">{project.name}</span>
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          </button>
         </div>
-        <span className="hidden sm:inline text-slate-300 dark:text-slate-600 select-none" aria-hidden="true">
-          /
-        </span>
-        <button
-          type="button"
-          onClick={onOpenProjects}
-          className="flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-md text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C212B] transition-colors max-w-[110px] sm:max-w-[190px] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 min-w-0"
-          title="Gestisci o cambia progetto"
-        >
-          <FolderKanban className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-          <span className="truncate hidden sm:inline">{project.name}</span>
-          <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-        </button>
+
+        {/* Actions */}
+        <div className="flex items-center gap-1.5 shrink-0 md:order-3">
+          <PWAInstallButton />
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={theme === 'dark' ? 'Attiva tema chiaro' : 'Attiva tema scuro'}
+            title={theme === 'dark' ? 'Tema chiaro' : 'Tema scuro'}
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#181D27] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={onNewProject}
+            aria-label="Nuovo progetto"
+            className="flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 min-w-[36px] min-h-[36px] rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+          >
+            <Plus className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+            <span className="hidden lg:inline">Nuovo</span>
+          </button>
+        </div>
       </div>
 
-      {/* Zone 2: Clean single-line section tabs */}
+      {/* Row 2 (mobile): full-width scrollable tab strip / Desktop: centered nav */}
       <nav
-        className="flex items-center gap-0.5 sm:gap-1 bg-slate-100 dark:bg-[#181C24] p-0.5 sm:p-1 rounded-lg overflow-x-auto max-w-full"
+        className="flex items-center gap-0.5 bg-slate-100/90 dark:bg-[#171B24] p-1 rounded-xl overflow-x-auto no-scrollbar w-full md:w-auto md:order-2 md:max-w-full"
         aria-label="Sezioni studio"
       >
         {NAV_ITEMS.map((item) => {
@@ -151,9 +174,9 @@ export const TopBar = memo(function TopBar({
               key={item.id}
               type="button"
               onClick={() => onSelectSection(item.id)}
-              className={`px-2 sm:px-3 py-1.5 rounded-md text-[11px] sm:text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+              className={`flex-1 md:flex-none px-2.5 sm:px-3 py-1.5 min-h-[32px] rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                 active
-                  ? 'bg-white dark:bg-[#252B37] text-slate-900 dark:text-white shadow-sm'
+                  ? 'bg-white dark:bg-[#262D3B] text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
@@ -169,29 +192,6 @@ export const TopBar = memo(function TopBar({
           );
         })}
       </nav>
-
-      {/* Zone 3: Install PWA + theme toggle + primary action */}
-      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-        <PWAInstallButton />
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          aria-label={theme === 'dark' ? 'Attiva tema chiaro' : 'Attiva tema scuro'}
-          title={theme === 'dark' ? 'Tema chiaro' : 'Tema scuro'}
-          className="p-1.5 sm:p-2 rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C212B] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-        >
-          {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-        </button>
-        <button
-          type="button"
-          onClick={onNewProject}
-          aria-label="Nuovo progetto"
-          className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">Nuovo progetto</span>
-        </button>
-      </div>
     </header>
   );
 });

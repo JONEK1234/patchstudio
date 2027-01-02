@@ -383,25 +383,23 @@ export function useAppFileActions({
         snapshot: nextFiles,
         previousSnapshot: activeProject.files,
       };
-      updateActiveProject((proj) => ({
-        ...proj,
-        files: nextFiles,
-        history: appendBoundedHistory(proj.history, historyEntry, nextFiles),
-        messages: [
-          ...proj.messages,
-          {
-            id: 'msg_upload_' + Date.now(),
-            role: 'system',
-            text:
-              changedPaths.length === 1
-                ? `Importato "${changedPaths[0]}". Ora puoi chiedermi cosa cambiare.`
-                : `Importati ${changedPaths.length} file. Ora puoi chiedermi cosa cambiare.`,
-            timestamp: Date.now(),
-            appliedFiles: changedPaths,
-            historyId: historyEntry.id,
-          },
-        ],
-      }));
+      const uploadMsgText =
+        changedPaths.length === 1
+          ? `Importato "${changedPaths[0]}". Ora puoi chiedermi cosa cambiare.`
+          : `Importati ${changedPaths.length} file. Ora puoi chiedermi cosa cambiare.`;
+      updateActiveProject((proj) => {
+        const lastMsg = proj.messages[proj.messages.length - 1];
+        const nextMessages =
+          lastMsg && lastMsg.role === 'system' && lastMsg.text === uploadMsgText
+            ? [...proj.messages.slice(0, -1), { ...lastMsg, timestamp: Date.now(), appliedFiles: changedPaths, historyId: historyEntry.id }]
+            : [...proj.messages.slice(-29), { id: 'msg_upload_' + Date.now(), role: 'system' as const, text: uploadMsgText, timestamp: Date.now(), appliedFiles: changedPaths, historyId: historyEntry.id }];
+        return {
+          ...proj,
+          files: nextFiles,
+          history: appendBoundedHistory(proj.history, historyEntry, nextFiles),
+          messages: nextMessages,
+        };
+      });
       setSelectedFilePath(
         nextFiles.some((f) => f.path === 'index.html')
           ? 'index.html'

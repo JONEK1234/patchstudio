@@ -1,7 +1,7 @@
 import { PatchHistoryEntry, PatchPreviewItem, Project, ProjectFile } from '../types';
 import { computeLineDiff } from './patchEngine';
 
-export const MAX_HISTORY_BYTES = 12 * 1024 * 1024;
+export const MAX_HISTORY_BYTES = 6 * 1024 * 1024;
 export const MAX_IMAGE_UPLOAD_BYTES = 6 * 1024 * 1024;
 
 export function estimateFileListBytes(files: ProjectFile[]): number {
@@ -20,11 +20,11 @@ export function appendBoundedHistory(
   const fileCount = nextFiles.length;
   const projectBytes = estimateFileListBytes(nextFiles);
   const maxEntries =
-    fileCount > 50 || projectBytes > 4 * 1024 * 1024
-      ? 2
+    fileCount > 40 || projectBytes > 2 * 1024 * 1024
+      ? 1
       : fileCount > 20 || projectBytes > 1 * 1024 * 1024
-        ? 4
-        : 10;
+        ? 2
+        : 6;
 
   const combined = [...existing, entry];
   const kept: PatchHistoryEntry[] = [];

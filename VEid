@@ -1,13 +1,13 @@
 VEid - PatchStudio GitHub Sync Marker
 =====================================
 Stato: AGGIORNATO ORA
-Codice VEid: 20270102120834
+Codice VEid: 20270102123245
 Repository: JONEK1234/patchstudio
 Branch: main
-Data/Ora (IT): 02/01/27, 12:08:34
-Data/Ora (ISO): 2027-01-02T11:08:34.396Z
+Data/Ora (IT): 02/01/27, 12:32:45
+Data/Ora (ISO): 2027-01-02T11:32:45.672Z
 Messaggio commit: Aggiornamento da PatchStudio
-Totale file caricati: 123
+Totale file caricati: 126
 
 File caricati in questo aggiornamento:
 - index.html
@@ -55,6 +55,7 @@ File caricati in questo aggiornamento:
 - src/components/PreviewBundleError.tsx
 - src/components/PreviewConsoleDrawer.tsx
 - src/components/PreviewPane.tsx
+- src/components/PreviewStageFrame.tsx
 - src/components/PreviewToolbar.tsx
 - src/components/ProjectManagerModal.tsx
 - src/components/PWAInstallButton.tsx
@@ -100,8 +101,10 @@ File caricati in questo aggiornamento:
 - src/utils/fileSniffer.ts
 - src/utils/fileUpload.ts
 - src/utils/githubSync.ts
+- src/utils/htmlViewport.ts
 - src/utils/iphoneDownload.ts
 - src/utils/iphoneDownloadBridge.ts
+- src/utils/jsxTagScanner.ts
 - src/utils/mhtmlAssemble.ts
 - src/utils/mhtmlMime.ts
 - src/utils/mhtmlParser.ts
