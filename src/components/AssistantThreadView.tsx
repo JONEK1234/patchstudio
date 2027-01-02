@@ -11,6 +11,7 @@ import {
   GitFork,
   RotateCcw,
   Search,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { RefObject, memo } from 'react';
@@ -181,6 +182,8 @@ export const AssistantThreadView = memo(function AssistantThreadView({
                             <Search className="w-3 h-3 text-blue-500 shrink-0" />
                           ) : item.label.startsWith('Dipendenze') ? (
                             <GitFork className="w-3 h-3 text-violet-500 shrink-0" />
+                          ) : item.label.includes('CF2~') ? (
+                            <ShieldCheck className="w-3 h-3 text-emerald-500 shrink-0" />
                           ) : item.label.startsWith('Indice') ? (
                             <FileSearch className="w-3 h-3 text-amber-500 shrink-0" />
                           ) : (

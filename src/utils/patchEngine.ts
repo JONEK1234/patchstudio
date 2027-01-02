@@ -7,7 +7,9 @@ import {
 import { countLines, formatFlattenedFileContent, restoreFlattenedCodeFormatting, sanitizeFilePath } from './patchFormat';
 import {
   buildCollapsedIndexMap,
+  extractBareModuleSlice,
   findCollapsedSpan,
+  findFileForBareComponent,
   findFileForSearchSnippet,
   isNoiseLikePath,
   normalizeCopiedMarkdown,
@@ -73,7 +75,7 @@ export function parsePatchResponse(
 
   // 1. NEW BULLETPROOF FORMAT: PATCH: path + @@FIND@@ ... @@WITH@@ ... @@END@@
   const patchSectionRegex =
-    /(?:^|\n)(?:#{1,4}\s*|\*{1,2})?PATCH:\s*`?([^\n`*]+)`?(?:\*{1,2})?\s*(?:\n|(?=@@FIND@@))([\s\S]*?)(?=(?:\n(?:#{1,4}\s*|\*{1,2})?(?:PATCH|FILE|DELETE|CREATE|OVERWRITE|NOTE|READ|SEARCH|OUTLINE|MAP):)|$)/gi;
+    /(?:^|\n)(?:#{1,4}\s*|\*{1,2})?PATCH:\s*`?([^\n`*]+)`?(?:\*{1,2})?\s*(?:\n|(?=@@FIND@@))([\s\S]*?)(?=(?:\n(?:#{1,4}\s*|\*{1,2})?(?:PATCH|FILE|DELETE|CREATE|OVERWRITE|NOTE|NEXT|ASK|READ|SEARCH|OUTLINE|DEPS|MAP|CF2_CHECK|CF2_VERIFY):)|$)/gi;
   let patchMatch: RegExpExecArray | null;
   while ((patchMatch = patchSectionRegex.exec(text)) !== null) {
     const cleanPath = sanitizeFilePath(patchMatch[1]);
@@ -354,6 +356,31 @@ export function parsePatchResponse(
         }
       } catch {
         // not valid JSON
+      }
+    }
+  }
+
+  // 8c. Bare pasted TS/TSX/JS/JSX component/module (including single-line flattened copies)
+  if (operations.length === 0 && !hasExplicitProtocolMarkers) {
+    const bareModule = extractBareModuleSlice(stripOuterCodeFence(text.trim()));
+    if (bareModule) {
+      const matchedPath = findFileForBareComponent(bareModule, currentFiles);
+      if (matchedPath) {
+        const wasFlattened = !bareModule.includes('\n') && bareModule.length > 120;
+        const formatted = wasFlattened
+          ? formatFlattenedFileContent(matchedPath, bareModule)
+          : bareModule;
+        operations.push({
+          id: `op_${++opCounter}`,
+          type: 'overwrite',
+          path: matchedPath,
+          content: formatted,
+        });
+        warnings.push(
+          wasFlattened
+            ? `Modulo "${matchedPath}" riconosciuto automaticamente e riformattato da riga singola: controlla il diff prima di applicare.`
+            : `Modulo "${matchedPath}" riconosciuto automaticamente dal nome esportato: controlla il diff prima di applicare.`
+        );
       }
     }
   }

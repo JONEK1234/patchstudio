@@ -329,16 +329,33 @@ export const AssistantPanel = memo(function AssistantPanel({
       return true;
     }
 
+    const combinedNote = [
+      parsed.note,
+      parsed.nextStep ? `Prossimo passo: ${parsed.nextStep}` : '',
+      parsed.cf2Count ? `(${parsed.cf2Count} CF2~ rilevati e preservati)` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ') || undefined;
+
     const ok = onInspectPatch(text, reqLabel, targetMode, {
       autoApply: true,
-      note: parsed.note,
+      note: combinedNote,
     });
     if (ok) {
       setSession(null);
       setExpandedStepId(null);
       setPasteText('');
       setShowPasteBox(false);
-      setNotice(null);
+      setNotice(parsed.askUser ? `${aiInfo.name} chiede: ${parsed.askUser}` : null);
+      return true;
+    }
+
+    if (parsed.askUser) {
+      setPasteText('');
+      setShowPasteBox(false);
+      setNotice(`${aiInfo.name} chiede: ${parsed.askUser}`);
+      setComposerText('');
+      setTimeout(() => composerRef.current?.focus(), 60);
       return true;
     }
 
@@ -346,7 +363,9 @@ export const AssistantPanel = memo(function AssistantPanel({
     setNotice(
       /@@FIND@@/i.test(text)
         ? `Ho riconosciuto un blocco @@FIND@@, ma non ho trovato il file corrispondente nel progetto attivo. Verifica di aver caricato il progetto giusto o chiedi a ${aiInfo.name} di aggiungere "PATCH: percorso/file".`
-        : `Non ho trovato comandi o codice validi. Premi "Riprova solo con mappa" o "Chiedi file completi".`
+        : parsed.cf2Count
+          ? `Rilevate ${parsed.cf2Count} stringhe CF2~: usa la sezione Pubblica/CF2~ per verificarle o incolla il blocco completo con FILE: o PATCH:.`
+          : `Non ho trovato comandi o codice validi. Premi "Riprova solo con mappa" o "Chiedi file completi".`
     );
     return false;
   };

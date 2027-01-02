@@ -204,3 +204,128 @@ export function encodeCf2(plainText: string, seedText = DEFAULT_CF2_SEED): Cf2De
 
   return { ok: true, value: encoded };
 }
+
+export interface Cf2PayloadSummary {
+  tokenPreview: string;
+  saltHex: string;
+  crcHex: string;
+  byteCount: number;
+  decoyCount: number;
+  lineNumber: number;
+  status: 'valid' | 'custom_seed_or_invalid' | 'malformed';
+  reason?: string;
+}
+
+export const CF2_PAYLOAD_RE = /CF2~[0-9A-Fa-f]{1,8}~[0-9A-Fa-f]{1,4}::[0-9x|~\\/]+/g;
+
+export const PLAINTEXT_SECRET_RE =
+  /\b(?:ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|sk-[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16})\b/g;
+
+/**
+ * Redacts accidental plaintext API/GitHub tokens before sending text to an external AI.
+ */
+export function redactPlaintextSecrets(text: string): { text: string; count: number } {
+  let count = 0;
+  const redacted = text.replace(PLAINTEXT_SECRET_RE, () => {
+    count += 1;
+    return '[SEGRETO_RIMOSSO_PER_SICUREZZA]';
+  });
+  return { text: redacted, count };
+}
+
+/**
+ * Inspects a single CF2~ string and returns ONLY non-sensitive structural metadata.
+ * Never returns or logs the decrypted plaintext value.
+ */
+export function inspectCf2Metadata(
+  rawToken: string,
+  seedText = DEFAULT_CF2_SEED,
+  lineNumber = 1
+): Cf2PayloadSummary {
+  const trimmed = rawToken.trim();
+  const tokenPreview =
+    trimmed.length > 28 ? `${trimmed.slice(0, 18)}…${trimmed.slice(-6)}` : trimmed;
+
+  const rest = trimmed.startsWith(PAYLOAD_PREFIX) ? trimmed.slice(PAYLOAD_PREFIX.length) : '';
+  const splitHeader = rest.split('::');
+  if (splitHeader.length !== 2) {
+    return {
+      tokenPreview,
+      saltHex: '?',
+      crcHex: '?',
+      byteCount: 0,
+      decoyCount: 0,
+      lineNumber,
+      status: 'malformed',
+      reason: 'Struttura header/body non valida',
+    };
+  }
+
+  const headerParts = splitHeader[0].split('~');
+  const saltHex = (headerParts[0] || '?').toUpperCase();
+  const crcHex = (headerParts[1] || '?').toUpperCase();
+  const rawTokens = splitHeader[1].split(/(?:~|\/\/|\|)/).filter(Boolean);
+  let byteCount = 0;
+  let decoyCount = 0;
+  for (const tok of rawTokens) {
+    if (tok.startsWith('x')) decoyCount += 1;
+    else if (/^\d{5}$/.test(tok)) byteCount += 1;
+  }
+
+  const decoded = decodeCf2(trimmed, seedText);
+  if (decoded.ok) {
+    return {
+      tokenPreview,
+      saltHex,
+      crcHex,
+      byteCount,
+      decoyCount,
+      lineNumber,
+      status: 'valid',
+    };
+  }
+
+  const isChecksumMismatch = Boolean(decoded.reason && decoded.reason.includes('Checksum'));
+  return {
+    tokenPreview,
+    saltHex,
+    crcHex,
+    byteCount,
+    decoyCount,
+    lineNumber,
+    status: isChecksumMismatch ? 'custom_seed_or_invalid' : 'malformed',
+    reason: isChecksumMismatch
+      ? 'Checksum non corrisponde al seed di default (possibile seed personalizzato)'
+      : decoded.reason,
+  };
+}
+
+/**
+ * Scans source code or text for embedded CF2~ payloads without ever exposing decrypted secrets.
+ */
+export function scanCf2Payloads(
+  content: string,
+  seedText = DEFAULT_CF2_SEED,
+  maxResults = 16
+): Cf2PayloadSummary[] {
+  if (!content || !content.includes(PAYLOAD_PREFIX)) return [];
+  const results: Cf2PayloadSummary[] = [];
+  const seen = new Set<string>();
+  const lines = content.split(/\r?\n/);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line.includes(PAYLOAD_PREFIX)) continue;
+    CF2_PAYLOAD_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = CF2_PAYLOAD_RE.exec(line)) !== null) {
+      const token = m[0];
+      if (seen.has(token)) continue;
+      seen.add(token);
+      results.push(inspectCf2Metadata(token, seedText, i + 1));
+      if (results.length >= maxResults) return results;
+    }
+  }
+  return results;
+}
+

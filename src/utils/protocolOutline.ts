@@ -1,4 +1,5 @@
 import { ParsedPatchResult, ProjectFile, PromptMode } from '../types';
+import { scanCf2Payloads } from './cf2Decoder';
 import { countLines, estimateTokens, parsePatchResponse, sanitizeFilePath } from './patchEngine';
 import { isInternalArtifactPath, getFileExtension, isNoiseFilePath } from './smartSelect';
 
@@ -9,6 +10,8 @@ export type GeminiToolRequest =
   | { type: 'outline'; path: string }
   | { type: 'deps'; path: string }
   | { type: 'search'; query: string }
+  | { type: 'cf2_check'; path?: string }
+  | { type: 'cf2_verify'; payload: string }
   | { type: 'map' };
 
 export const MAX_FULL_READ_LINES = 450;
@@ -16,6 +19,9 @@ export const MAX_SLICE_LINES = 400;
 
 export interface ParsedProtocolMessage {
   note?: string;
+  nextStep?: string;
+  askUser?: string;
+  cf2Count?: number;
   toolRequests: GeminiToolRequest[];
   patchResult: ParsedPatchResult;
   hasProtocolTags: boolean;
@@ -24,6 +30,7 @@ export interface ParsedProtocolMessage {
 export interface ExecutedToolResult {
   replyPrompt: string;
   humanSummary: string;
+  redactedSecretsCount?: number;
   items: Array<{
     label: string;
     detail: string;
@@ -208,6 +215,13 @@ function extractFileOutline(file: ProjectFile): string {
     }
   }
 
+  if (text.includes('CF2~')) {
+    const cf2Hits = scanCf2Payloads(text);
+    if (cf2Hits.length > 0) {
+      hints.push(`CF2~: ${cf2Hits.length} cifrat${cf2Hits.length === 1 ? 'a' : 'e'}`);
+    }
+  }
+
   return hints.join(' | ');
 }
 
@@ -240,6 +254,12 @@ export function buildProjectIndex(files: ProjectFile[]): string {
 
   const lines = activeTexts.map((file) => {
     const lineCount = countLines(file.content);
+    const cf2Tag = file.content.includes('CF2~')
+      ? (() => {
+          const hits = scanCf2Payloads(file.content);
+          return hits.length > 0 ? ` [CF2~:${hits.length}]` : '';
+        })()
+      : '';
     if (isLargeProject) {
       const quickComp = uniqueSample(
         [
@@ -249,8 +269,8 @@ export function buildProjectIndex(files: ProjectFile[]): string {
         3
       );
       return quickComp.length > 0
-        ? `- ${file.path} (${lineCount}r) [${quickComp.join(', ')}]`
-        : `- ${file.path} (${lineCount}r)`;
+        ? `- ${file.path} (${lineCount}r) [${quickComp.join(', ')}]${cf2Tag}`
+        : `- ${file.path} (${lineCount}r)${cf2Tag}`;
     }
     const outline = extractFileOutline(file);
     return outline
@@ -302,7 +322,9 @@ export function buildFileSymbolOutline(file: ProjectFile, maxEntries = 85): stri
     if (!t) continue;
     const lineNo = i + 1;
 
+    const isCf2Line = /CF2~[0-9A-Fa-f]+~[0-9A-Fa-f]+::/.test(t);
     const isImportant =
+      isCf2Line ||
       /^(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+[a-zA-Z0-9_$]+/.test(t) ||
       /^(?:export\s+)?class\s+[a-zA-Z0-9_$]+/.test(t) ||
       /^(?:export\s+)?(?:interface|type|enum)\s+[a-zA-Z0-9_$]+/.test(t) ||
@@ -315,7 +337,10 @@ export function buildFileSymbolOutline(file: ProjectFile, maxEntries = 85): stri
       /^<(?:section|header|main|footer|nav|dialog|form)\b[^>]*(?:id|aria-label)=/i.test(t);
 
     if (isImportant) {
-      const compact = t.length > 88 ? `${t.slice(0, 85)}...` : t;
+      const sanitized = isCf2Line
+        ? t.replace(/CF2~[0-9A-Fa-f]{1,8}~[0-9A-Fa-f]{1,4}::[0-9x|~\\/]+/g, '[CF2~_CIFRATO]')
+        : t;
+      const compact = sanitized.length > 88 ? `${sanitized.slice(0, 85)}...` : sanitized;
       entries.push(`${lineNo}| ${compact}`);
       if (entries.length >= maxEntries) {
         entries.push(`... (altre sezioni presenti; usa SEARCH: per trovare simboli specifici)`);
@@ -360,7 +385,7 @@ export function normalizeGeminiCopy(raw: string): string {
   // Recover uppercase protocol directives glued onto the end of a line by mobile/web copy
   // (e.g. "...Gemini!READ: src/utils/githubSync.ts:1-263" or "@@END@@READ: ...")
   return unquoted.replace(
-    /([^\n\sA-Za-z0-9_])((?:READ|OUTLINE|DEPS|SEARCH|MAP|PATCH|FILE|CREATE|OVERWRITE|DELETE|NOTE):\s*)/g,
+    /([^\n\sA-Za-z0-9_])((?:READ|OUTLINE|DEPS|SEARCH|MAP|CF2_CHECK|CF2_VERIFY|PATCH|FILE|CREATE|OVERWRITE|DELETE|NOTE|NEXT|ASK):\s*)/g,
     '$1\n$2'
   );
 }

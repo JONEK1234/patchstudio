@@ -341,7 +341,7 @@ export function restoreFlattenedCodeFormatting(
         // Heuristic: end a flattened `// comment` only right before clear JS/TS code syntax
         if (
           ch === ' ' &&
-          /^(?:(?:useEffect|useState|useMemo|useCallback|useRef|set[A-Z][a-zA-Z0-9_]*)\s*\(|(?:if|for|while|switch|catch)\s*\(|(?:const|let|var)\s+[a-zA-Z_$[{]|(?:function|export|import)\s+(?:\{|default\b|type\b|[a-zA-Z_$])|return\b(?=\s*(?:\(|;|<|\[|\{|=>))|(?:window|document|localStorage)\.|try\s*\{)/.test(
+          /^(?:(?:useEffect|useState|useMemo|useCallback|useRef|set[A-Z][a-zA-Z0-9_]*)\s*\(|(?:if|for|while|switch|catch)\s*\(|(?:const|let|var|interface|type|class|enum)\s+[a-zA-Z_$[{]|(?:function|export|import)\s+(?:\{|default\b|type\b|\*\s+as\b|[a-zA-Z_$])|return\b(?=\s*(?:\(|;|<|\[|\{|=>))|(?:window|document|localStorage)\.|try\s*\{)/.test(
             seg.slice(i + 1)
           )
         ) {

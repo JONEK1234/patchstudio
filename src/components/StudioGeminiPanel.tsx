@@ -31,6 +31,7 @@ import {
 } from '../utils/protocolEngine';
 import { autoSelectRelevantFiles } from '../utils/smartSelect';
 import { triggerFileDownload } from '../utils/storage';
+import { copyTextWithStatus } from './assistantTypes';
 
 interface StudioGeminiPanelProps {
   projectName: string;
@@ -155,12 +156,12 @@ export const StudioGeminiPanel = memo(function StudioGeminiPanel({
   const isLongPrompt = builtPrompt.length > GEMINI_SAFE_MSG_CHARS;
 
   const copyText = async (text: string, id: string, okMsg: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const status = await copyTextWithStatus(text);
+    if (status === 'ok') {
       setCopiedId(id);
       onShowToast(okMsg);
       setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 2200);
-    } catch {
+    } else {
       onShowToast('Copia non riuscita: usa "Scarica .txt".');
     }
   };
@@ -188,7 +189,15 @@ export const StudioGeminiPanel = memo(function StudioGeminiPanel({
 
   const handleAnalyzeReply = async () => {
     const parsed = parseGeminiProtocolMessage(pasteText, files);
-    setLastAiNote(parsed.note || '');
+    const metaNote = [
+      parsed.note,
+      parsed.nextStep ? `Prossimo passo: ${parsed.nextStep}` : '',
+      parsed.askUser ? `Domanda AI: ${parsed.askUser}` : '',
+      parsed.cf2Count ? `${parsed.cf2Count} stringhe CF2~ rilevate` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    setLastAiNote(metaNote);
 
     const runToolReply = (requests: typeof parsed.toolRequests) => {
       const nextRound = bridgeRound + 1;
@@ -293,8 +302,9 @@ export const StudioGeminiPanel = memo(function StudioGeminiPanel({
             </h2>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            Supporta anche i giri automatici <code className="font-mono">READ:</code> /{' '}
-            <code className="font-mono">SEARCH:</code>: se Gemini chiede di leggere un file, PatchStudio prepara subito la risposta da reincollare su Gemini.
+            Protocollo ponte v3: supporta <code className="font-mono">READ:</code>,{' '}
+            <code className="font-mono">SEARCH:</code>, <code className="font-mono">DEPS:</code> e{' '}
+            <code className="font-mono">CF2_CHECK:</code> (senza mai esporre segreti in chiaro).
           </p>
         </div>
 

@@ -1,13 +1,13 @@
 VEid - PatchStudio GitHub Sync Marker
 =====================================
 Stato: AGGIORNATO ORA
-Codice VEid: 20270102132046
+Codice VEid: 20270102140621
 Repository: JONEK1234/patchstudio
 Branch: main
-Data/Ora (IT): 02/01/27, 13:20:46
-Data/Ora (ISO): 2027-01-02T12:20:46.154Z
+Data/Ora (IT): 02/01/27, 14:06:21
+Data/Ora (ISO): 2027-01-02T13:06:21.833Z
 Messaggio commit: Aggiornamento da PatchStudio
-Totale file caricati: 128
+Totale file caricati: 129
 
 File caricati in questo aggiornamento:
 - index.html
@@ -81,6 +81,7 @@ File caricati in questo aggiornamento:
 - src/hooks/useAppProjectActions.ts
 - src/hooks/useCodeStudioIO.ts
 - src/hooks/useCodeStudioReport.ts
+- src/hooks/useDoubleTapAction.ts
 - src/hooks/useGitHubAuth.ts
 - src/hooks/useOnlineStatus.ts
 - src/hooks/usePreviewIframeBridge.ts

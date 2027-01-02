@@ -88,7 +88,7 @@ export const GitHubView = memo(function GitHubView({
     [project, config.includeVercelJson]
   );
 
-  const handlePublish = async () => {
+  const handlePublish = useCallback(async () => {
     if (!auth.user || auth.authMode === 'none') {
       setError('Accedi prima con GitHub.');
       return;
@@ -137,7 +137,21 @@ export const GitHubView = memo(function GitHubView({
       setPushing(false);
       setProgressMsg('');
     }
-  };
+  }, [
+    auth.activeToken,
+    auth.authMode,
+    auth.repos,
+    auth.setRepos,
+    auth.user,
+    config,
+    onUpdateGitHubConfig,
+    project,
+    queuedFilesPreview,
+  ]);
+
+  const handlePublishClick = useCallback(() => {
+    void handlePublish();
+  }, [handlePublish]);
 
   const handleSelectRepo = useCallback(
     (r: GitHubRepoSummary) => {
@@ -227,6 +241,7 @@ export const GitHubView = memo(function GitHubView({
           config={config}
           repos={auth.repos}
           matchedRepo={matchedRepo}
+          cf2Output={auth.cf2Output}
           queuedFilesPreview={queuedFilesPreview}
           visibleQueuedFiles={visibleQueuedFiles}
           showQueuedFiles={showQueuedFiles}
@@ -241,7 +256,7 @@ export const GitHubView = memo(function GitHubView({
           formattedSuccessVeid={formattedSuccessVeid}
           onUpdateCfg={updateCfg}
           onSelectRepo={handleSelectRepo}
-          onPublish={() => void handlePublish()}
+          onPublish={handlePublishClick}
         />
 
         <GitHubCf2Step

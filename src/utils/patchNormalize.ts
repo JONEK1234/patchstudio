@@ -206,3 +206,66 @@ export function findFileForSearchSnippet(
   return null;
 }
 
+/**
+ * Extracts a standalone JS/TS/React module pasted directly into chat (even if flattened
+ * onto a single line or wrapped in short introductory/closing prose).
+ */
+export function extractBareModuleSlice(raw: string): string | null {
+  const startMatch = /\bimport\s+(?:type\s+)?(?:\{[^}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*)\s*(?:,\s*(?:\{[^}]*\}|[A-Za-z_$][\w$]*))?\s+from\s+['"][^'"]+['"]/.exec(
+    raw
+  );
+  if (!startMatch) return null;
+
+  const candidate = raw.slice(startMatch.index).trim();
+  // Must also contain an export declaration to avoid matching small prose snippets
+  if (!/\bexport\s+(?:default\s+)?(?:const|let|function|class|interface|type)\s+[A-Za-z_$][\w$]*/.test(candidate)) {
+    return null;
+  }
+
+  // Trim trailing Italian/English prose after the final closing brace/paren/semicolon
+  const lastCodeIdx = Math.max(candidate.lastIndexOf('});'), candidate.lastIndexOf('};'), candidate.lastIndexOf('}'));
+  if (lastCodeIdx > 40) {
+    const tail = candidate.slice(lastCodeIdx);
+    const closeLen = tail.startsWith('});') ? 3 : tail.startsWith('};') ? 2 : 1;
+    const after = candidate.slice(lastCodeIdx + closeLen).trim();
+    if (!after || /\s/.test(after)) {
+      return candidate.slice(0, lastCodeIdx + closeLen).trim();
+    }
+  }
+  return candidate;
+}
+
+/**
+ * Finds a single unambiguous project file matching an exported component/symbol
+ * inside a bare pasted TS/TSX/JS/JSX module.
+ */
+export function findFileForBareComponent(
+  moduleCode: string,
+  currentFiles?: ProjectFile[]
+): string | null {
+  if (!currentFiles || currentFiles.length === 0) return null;
+  const exportMatches = Array.from(
+    moduleCode.matchAll(/\bexport\s+(?:default\s+)?(?:const|function|class)\s+([A-Z][a-zA-Z0-9_]{2,48})\b/g)
+  ).map((m) => m[1]);
+  if (exportMatches.length === 0) return null;
+
+  const codeFiles = currentFiles.filter(
+    (f) => !f.isBinary && !isNoiseLikePath(f.path) && /\.(tsx|ts|jsx|js|mjs)$/i.test(f.path)
+  );
+  if (codeFiles.length === 0) return null;
+
+  for (const sym of exportMatches) {
+    const byName = codeFiles.filter((f) => {
+      const base = (f.path.split('/').pop() || f.path).replace(/\.[^.]+$/, '');
+      return base === sym;
+    });
+    if (byName.length === 1) return byName[0].path;
+
+    const declRe = new RegExp(`\\bexport\\s+(?:default\\s+)?(?:const|function|class)\\s+${sym}\\b`);
+    const byDecl = codeFiles.filter((f) => declRe.test(f.content));
+    if (byDecl.length === 1) return byDecl[0].path;
+  }
+  return null;
+}
+
+

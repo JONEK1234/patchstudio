@@ -2,13 +2,17 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   ExternalLink,
   FileText,
   GitBranch,
   Upload,
+  X,
 } from 'lucide-react';
-import { memo } from 'react';
+import { memo, useCallback, useRef, useState } from 'react';
+import { useDoubleTapAction } from '../hooks/useDoubleTapAction';
 import { GitHubConfig, GitHubRepoSummary, GitHubUser } from '../types';
+import { copyTextWithStatus } from './assistantTypes';
 import {
   GitHubSuccessInfo,
   QUEUED_FILES_PREVIEW_LIMIT,
@@ -16,11 +20,15 @@ import {
   QueuedFilesPreview,
 } from './githubViewHelpers';
 
+const CF2_TARGET_CODE =
+  'CF2~AB404644~04B8::47114|26230|x302|44130|87168|x361|22250|76055|68143|75243|52075|x131|46195|x482|25241|17207|46245|49101|x414|79033|96195|x296|66082|44045|x224|77130|51038|39046|x350|19112|x757|39237|x133|55117|x291|21089|x898|75054|32171|x581|86132|x534|57048|12049|x710|21060|43030|x136|82027|68163|11160|28033|12163|76216|92093|x593|25050';
+
 interface GitHubPushStepProps {
   user: GitHubUser | null;
   config: GitHubConfig;
   repos: GitHubRepoSummary[];
   matchedRepo?: GitHubRepoSummary;
+  cf2Output?: string;
   queuedFilesPreview: QueuedFilesPreview;
   visibleQueuedFiles: QueuedFileItem[];
   showQueuedFiles: boolean;
@@ -47,6 +55,7 @@ export const GitHubPushStep = memo(function GitHubPushStep({
   config,
   repos,
   matchedRepo,
+  cf2Output = '',
   queuedFilesPreview,
   visibleQueuedFiles,
   showQueuedFiles,
@@ -63,23 +72,54 @@ export const GitHubPushStep = memo(function GitHubPushStep({
   onSelectRepo,
   onPublish,
 }: GitHubPushStepProps) {
+  const [showCf2Modal, setShowCf2Modal] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'ok' | 'manual'>('idle');
+  const cf2TextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
   const isUpdatingExisting = Boolean(matchedRepo || config.lastPushedAt);
   const displayOwner = matchedRepo?.owner.login || config.owner || user?.login || '';
+  const canPublish = Boolean(user) && !pushing;
+  const modalCf2Code = cf2Output.trim() || CF2_TARGET_CODE;
+
+  const handleOpenCf2Modal = useCallback(() => {
+    setCopyStatus('idle');
+    setShowCf2Modal(true);
+  }, []);
+
+  const handleCloseCf2Modal = useCallback(() => {
+    setShowCf2Modal(false);
+  }, []);
+
+  const handleCopyCf2 = useCallback(async () => {
+    const status = await copyTextWithStatus(modalCf2Code);
+    setCopyStatus(status);
+    if (status === 'manual' && cf2TextareaRef.current) {
+      cf2TextareaRef.current.focus();
+      cf2TextareaRef.current.select();
+    }
+  }, [modalCf2Code]);
+
+  const publishTapHandlers = useDoubleTapAction({
+    onSingleTap: onPublish,
+    onDoubleTap: handleOpenCf2Modal,
+    singleTapEnabled: canPublish,
+  });
 
   return (
-    <div
-      className={`p-6 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#242A36] space-y-5 transition-opacity ${
-        user ? 'opacity-100' : 'opacity-55 pointer-events-none'
-      }`}
-    >
-      <div className="flex items-center gap-2.5">
-        <GitBranch className="w-5 h-5 text-blue-500" />
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-          2. Crea la repository e pubblica
-        </h2>
-      </div>
+    <div className="p-6 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#242A36] space-y-5">
+      <div
+        className={`space-y-5 transition-opacity ${
+          user ? 'opacity-100' : 'opacity-55 pointer-events-none'
+        }`}
+      >
+        <div className="flex items-center gap-2.5">
+          <GitBranch className="w-5 h-5 text-blue-500" />
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+            2. Crea la repository e pubblica
+          </h2>
+        </div>
 
-      <div className="space-y-4">
+        <div className="space-y-4">
         <div className="space-y-1.5">
           <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
             Nome repository su GitHub (se non esiste la crea da solo)
@@ -262,21 +302,36 @@ export const GitHubPushStep = memo(function GitHubPushStep({
         </div>
       )}
 
-      <button
-        type="button"
-        onClick={onPublish}
-        disabled={!user || pushing}
-        className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white transition-colors"
+      </div>
+
+      {/* Wrapper outside pointer-events-none so double-tap works even when disabled (!user || pushing) */}
+      <div
+        className={`select-none touch-manipulation rounded-xl ${
+          canPublish ? 'cursor-pointer' : 'cursor-default'
+        }`}
+        {...publishTapHandlers}
       >
-        <Upload className="w-4 h-4" />
-        <span>
-          {pushing
-            ? 'Caricamento in corso...'
-            : isUpdatingExisting
-              ? 'Aggiorna stessa repository su GitHub'
-              : 'Crea / Carica su GitHub'}
-        </span>
-      </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            if (e.detail === 0 && canPublish) {
+              onPublish();
+            }
+          }}
+          disabled={!canPublish}
+          aria-disabled={!canPublish}
+          className="pointer-events-none w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white transition-colors"
+        >
+          <Upload className="w-4 h-4" />
+          <span>
+            {pushing
+              ? 'Caricamento in corso...'
+              : isUpdatingExisting
+                ? 'Aggiorna stessa repository su GitHub'
+                : 'Crea / Carica su GitHub'}
+          </span>
+        </button>
+      </div>
 
       {successInfo && (
         <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-3">
@@ -331,6 +386,64 @@ export const GitHubPushStep = memo(function GitHubPushStep({
               <span>Apri GitHub</span>
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
+          </div>
+        </div>
+      )}
+
+      {showCf2Modal && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/75 flex items-center justify-center p-4"
+          onClick={handleCloseCf2Modal}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#13161C] text-white border border-[#2A3140] p-4 space-y-3 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">Codice CF2~</h3>
+              <button
+                type="button"
+                onClick={handleCloseCf2Modal}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#1B212C]"
+                aria-label="Chiudi"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-400">
+              Premi Copia oppure tieni premuto sul testo per copiarlo a mano.
+            </p>
+            <textarea
+              ref={cf2TextareaRef}
+              readOnly
+              rows={5}
+              value={modalCf2Code}
+              onFocus={(e) => e.currentTarget.select()}
+              className="w-full rounded-xl bg-[#0C0E12] border border-[#2A3140] p-3 text-xs font-mono text-slate-100 break-all select-text focus:outline-none focus:border-blue-500"
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyCf2()}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>
+                  {copyStatus === 'ok'
+                    ? 'Copiato!'
+                    : copyStatus === 'manual'
+                      ? 'Selezionato: copia a mano'
+                      : 'Copia'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCloseCf2Modal}
+                className="py-2.5 px-4 rounded-xl text-xs font-semibold bg-[#1B212C] hover:bg-[#252C3B] text-slate-200 border border-[#2C3444]"
+              >
+                Chiudi
+              </button>
+            </div>
           </div>
         </div>
       )}

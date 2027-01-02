@@ -1,4 +1,5 @@
 import { ProjectFile } from '../types';
+import { scanCf2Payloads } from './cf2Decoder';
 import { countLines, estimateTokens } from './patchEngine';
 import { getFileExtension, isInternalArtifactPath, isNoiseFilePath } from './smartSelect';
 import {
@@ -170,7 +171,7 @@ export function analyzeProjectFiles(
 
     // Check potential hardcoded secrets (skip .env.example and placeholders)
     if (!isBinary && !isNoise && !baseName.endsWith('.example') && !baseName.includes('firebase')) {
-      const secretMatch = /(?:sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z\-_]{30,})/.exec(
+      const secretMatch = /(?:sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{30,})/.exec(
         file.content
       );
       if (secretMatch) {
@@ -178,9 +179,24 @@ export function analyzeProjectFiles(
           severity: 'high',
           title: 'Possibile chiave API scritta nel codice',
           detail:
-            'È stata rilevata una stringa simile a una chiave segreta. Spostala in variabili d’ambiente server prima di condividere il progetto.',
+            'È stata rilevata una stringa simile a una chiave segreta. Spostala in variabili d’ambiente server (o cifrala in formato CF2~) prima di condividere il progetto.',
           file: file.path,
         });
+      }
+      if (file.content.includes('CF2~')) {
+        const cf2Hits = scanCf2Payloads(file.content);
+        if (cf2Hits.length > 0) {
+          const validCount = cf2Hits.filter((h) => h.status === 'valid').length;
+          audit.push({
+            severity: 'info',
+            title: `${cf2Hits.length} stringhe cifrate CF2~ rilevate`,
+            detail:
+              validCount === cf2Hits.length
+                ? 'Checksum verificato con seed di default. Nel ponte AI vengono preservate integre senza esporre valori in chiaro.'
+                : `${validCount}/${cf2Hits.length} valide col seed di default (le altre usano un seed personalizzato o vanno controllate).`,
+            file: file.path,
+          });
+        }
       }
     }
 

@@ -1,4 +1,5 @@
 import { ProjectFile, PromptMode } from '../types';
+import { redactPlaintextSecrets, scanCf2Payloads } from './cf2Decoder';
 import { countLines, estimateTokens } from './patchEngine';
 import { findMatchingFile } from './protocolEngine';
 import {
@@ -48,7 +49,7 @@ export function buildProtocolInitialPrompt(options: {
     if (effectiveStack === 'react-vite' || effectiveStack === 'react-pwa-cloud') {
       const includeCloudPwa = effectiveStack === 'react-pwa-cloud';
       return [
-        `[PATCHSTUDIO_BRIDGE v2 | Modalità: CREA APP ${includeCloudPwa ? 'REACT + PWA + CLOUD' : 'REACT + VITE'} | Progetto: "${projectName}"]`,
+        `[PATCHSTUDIO_BRIDGE v3 | Modalità: CREA APP ${includeCloudPwa ? 'REACT + PWA + CLOUD' : 'REACT + VITE'} | Progetto: "${projectName}"]`,
         `Stai comunicando direttamente con PatchStudio (l'editor automatico dell'utente).`,
         `Crea una web app moderna e modulare in React 19 + TypeScript + Vite + Tailwind CSS v4${
           includeCloudPwa ? ' + Firebase/Firestore (con regole sicure) + PWA installabile + config Vercel' : ''
@@ -79,7 +80,7 @@ export function buildProtocolInitialPrompt(options: {
     }
 
     return [
-      `[PATCHSTUDIO_BRIDGE v2 | Modalità: CREA APP | Progetto: "${projectName}"]`,
+      `[PATCHSTUDIO_BRIDGE v3 | Modalità: CREA APP | Progetto: "${projectName}"]`,
       `Stai comunicando direttamente con PatchStudio (l'editor automatico dell'utente).`,
       `Crea una web app completa in HTML + CSS + JavaScript puro (senza server, npm o build step).`,
       ``,
@@ -132,8 +133,18 @@ export function buildProtocolInitialPrompt(options: {
         ].join('\n')
       : `(Nessun file allegato apposta: usa i comandi READ / OUTLINE / SEARCH qui sotto per leggere solo quello che ti serve!)`;
 
-  return [
-    `[PATCHSTUDIO_BRIDGE v2 | Modalità: PONTE AUTOMATICO | Stack: ${stackLabel} | Progetto: "${projectName}"]`,
+  const cf2RequestHits = userRequest.includes('CF2~') ? scanCf2Payloads(userRequest) : [];
+  const cf2FilesHits = files.reduce(
+    (acc, f) => (!f.isBinary && f.content.includes('CF2~') ? acc + scanCf2Payloads(f.content).length : acc),
+    0
+  );
+  const cf2Note =
+    cf2RequestHits.length > 0 || cf2FilesHits > 0
+      ? `SICUREZZA CF2~: PatchStudio gestisce nativamente stringhe cifrate CF2~ (${cf2FilesHits} nel progetto${cf2RequestHits.length > 0 ? `, ${cf2RequestHits.length} nella richiesta` : ''}). Non chiedere mai token in chiaro, usa CF2_CHECK: per controllare i metadati e preserva sempre intatte le stringhe CF2~ esistenti senza troncarle.`
+      : `SICUREZZA CF2~: non scrivere né richiedere mai token/chiavi in chiaro nel codice; PatchStudio supporta il formato cifrato CF2~ (usa CF2_CHECK: o src/utils/cf2Decoder.ts).`;
+
+  const assembled = [
+    `[PATCHSTUDIO_BRIDGE v3 | Modalità: PONTE AUTOMATICO | Stack: ${stackLabel} | Progetto: "${projectName}"]`,
     `Stai parlando direttamente con PatchStudio, che gestisce i file reali dell'utente al posto suo.`,
     `L'utente non sa programmare: fa solo da ponte incollando le tue risposte.`,
     ``,
@@ -142,17 +153,23 @@ export function buildProtocolInitialPrompt(options: {
     ``,
     codeBlockSection,
     ``,
-    `COME RISPONDERE (scegli UNA SOLA opzione A oppure B, NON usare MAI simboli <<< o >>>):`,
-    `A) Se devi leggere altri file, capire chi usa un modulo o esplorare file grandi (>450 righe), rispondi SOLO con questi comandi (senza @@FIND@@ o codice segnaposto):`,
+    cf2Note,
+    ``,
+    `COME RISPONDERE (scegli UNA SOLA opzione A oppure B, MANTIENI sempre gli a capo, NON usare MAI simboli <<< o >>>):`,
+    `A) Se devi esplorare il progetto, controllare CF2~ o leggere file grandi (>450 righe), rispondi SOLO con questi comandi:`,
     `OUTLINE: percorso/file_grande.tsx`,
     `DEPS: percorso/file.tsx`,
     `READ: nomefile.ts`,
     `READ: src/App.tsx:450-650`,
     `SEARCH: funzione1|funzione2`,
-    `(PatchStudio eseguirà la ricerca sui file reali e ti risponderà subito con i dati!)`,
+    `CF2_CHECK: [percorso/file]`,
+    `CF2_VERIFY: CF2~...`,
+    `ASK: domanda breve se serve una scelta dell'utente`,
+    `(PatchStudio eseguirà i comandi sui file reali e ti risponderà subito in modo sicuro!)`,
     ``,
     `B) Solo se hai già letto il codice reale necessario, scrivi:`,
     `NOTE: una frase chiara in italiano su cosa hai cambiato`,
+    `NEXT: eventuale passo successivo consigliato (opzionale)`,
     `PATCH: percorso/nomefile`,
     `\`\`\`text`,
     `@@FIND@@`,
@@ -161,9 +178,8 @@ export function buildProtocolInitialPrompt(options: {
     `nuove righe (con normali a capo)`,
     `@@END@@`,
     `\`\`\``,
-    `(Obbligatorio: includi sempre PATCH: percorso/nomefile, metti @@FIND@@, @@WITH@@, @@END@@ ciascuno su una riga separata dentro il blocco e MANTIENI gli a capo del codice. NON scrivere mai commenti segnaposto tipo "// sostituisci con...".)`,
-    `(Oppure per file nuovi, dotfiles come .env.example/.gitignore o riscritture ampie usa FILE: percorso/nomefile seguito da un blocco di codice con tripli backtick.)`,
-    `Se un file è molto lungo e aggiungi nuove funzioni/UI, preferisci estrarle in un nuovo modulo in src/components/ o src/utils/.`,
+    `(Obbligatorio: includi PATCH: percorso/nomefile, metti @@FIND@@, @@WITH@@, @@END@@ ciascuno su una riga separata dentro il blocco e NON schiacciare il codice su una riga sola.)`,
+    `(Per file nuovi, dotfiles come .env.example/.gitignore o riscritture ampie usa FILE: percorso/nomefile seguito da tripli backtick.)`,
     `Per eliminare un file usa DELETE: percorso/nomefile`,
     errorBlock,
     `RICHIESTA DELL'UTENTE:`,
@@ -171,6 +187,11 @@ export function buildProtocolInitialPrompt(options: {
   ]
     .filter(Boolean)
     .join('\n');
+
+  const redacted = redactPlaintextSecrets(assembled);
+  return redacted.count > 0
+    ? `[SICUREZZA: ${redacted.count} segreto/i in chiaro rimossi automaticamente]\n\n${redacted.text}`
+    : redacted.text;
 }
 
 /**
@@ -188,7 +209,7 @@ export function buildPatchRetryPrompt(options: {
   const file = findMatchingFile(filePath, files);
   if (!file || file.isBinary) {
     return [
-      `[PATCHSTUDIO_BRIDGE v2 | Correzione patch | Progetto: "${projectName}"]`,
+      `[PATCHSTUDIO_BRIDGE v3 | Correzione patch | Progetto: "${projectName}"]`,
       `Il file "${filePath}" non è stato trovato. Usa uno dei percorsi in questa mappa:`,
       buildProjectIndex(files),
     ].join('\n');
@@ -237,19 +258,20 @@ export function buildPatchRetryPrompt(options: {
     bodySection = `Il file ${file.path} ha ${total} righe. Ecco l'indice numerato per orientarti:\n\`\`\`text\n${buildFileSymbolOutline(file)}\n\`\`\`\nChiedi READ: ${file.path}:inizio-fine prima di riprovare.`;
   }
 
-  return [
-    `[PATCHSTUDIO_BRIDGE v2 | Correzione patch fallita | Progetto: "${projectName}"]`,
+  const assembledRetry = [
+    `[PATCHSTUDIO_BRIDGE v3 | Correzione patch fallita | Progetto: "${projectName}"]`,
     `La modifica precedente su "${file.path}" non ha trovato corrispondenza esatta.`,
     errorMessage ? `Dettaglio errore: ${errorMessage}` : '',
     ``,
     bodySection,
     ``,
-    `Rinvia la modifica includendo PATCH: ${file.path} e mettendo @@FIND@@, @@WITH@@, @@END@@ ciascuno su una riga separata dentro \`\`\`text (senza numeri di riga).`,
+    `Rinvia la modifica includendo PATCH: ${file.path} e mettendo @@FIND@@, @@WITH@@, @@END@@ ciascuno su una riga separata dentro \`\`\`text (senza numeri di riga, mantenendo gli a capo).`,
     `Se preferisci riscrivere una parte ampia di un file nuovo/modulo, usa FILE: ${file.path} (o un nuovo file).`,
     `Inizia con NOTE: breve descrizione in italiano.`,
   ]
     .filter(Boolean)
     .join('\n');
+  return redactPlaintextSecrets(assembledRetry).text;
 }
 
 /**

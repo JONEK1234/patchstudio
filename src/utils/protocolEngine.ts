@@ -1,5 +1,10 @@
 import { ParsedPatchResult, ProjectFile } from '../types';
 import {
+  inspectCf2Metadata,
+  redactPlaintextSecrets,
+  scanCf2Payloads,
+} from './cf2Decoder';
+import {
   countLines,
   parsePatchResponse,
   sanitizeFilePath,
@@ -48,7 +53,10 @@ export function parseGeminiProtocolMessage(
   const lines = normalized.split('\n');
   const toolRequests: GeminiToolRequest[] = [];
   let note: string | undefined;
+  let nextStep: string | undefined;
+  let askUser: string | undefined;
   let insideFence = false;
+  const cf2Count = normalized.includes('CF2~') ? scanCf2Payloads(normalized).length : 0;
 
   for (const rawLine of lines) {
     if (/^```/.test(rawLine.trim())) {
@@ -65,18 +73,63 @@ export function parseGeminiProtocolMessage(
       .replace(/^\*{1,2}|\*{1,2}$/g, '')
       .trim();
 
-    if (insideFence && !/^(?:READ|OUTLINE|DEPS|SEARCH|MAP|NOTE):/i.test(line)) {
+    if (
+      insideFence &&
+      !/^(?:READ|OUTLINE|DEPS|SEARCH|MAP|CF2_CHECK|CF2_VERIFY|NOTE|NEXT|ASK):/i.test(line)
+    ) {
       continue;
     }
 
-    // NOTE: short explanation for the user (stop before glued FILE:/PATCH:/@@FIND@@ if Gemini flattened newlines)
-    const noteMatch = /^NOTE:\s*(.+)$/i.exec(line);
-    if (noteMatch && !note) {
-      const rawNote = noteMatch[1]
-        .split(/(?=(?:FILE|CREATE|OVERWRITE|PATCH|DELETE):|@@FIND@@)/i)[0]
+    const stopAtDirective = (val: string) =>
+      val
+        .split(
+          /(?=(?:FILE|CREATE|OVERWRITE|PATCH|DELETE|NEXT|ASK|READ|OUTLINE|DEPS|SEARCH|MAP|CF2_CHECK|CF2_VERIFY):|@@FIND@@)/i
+        )[0]
         .replace(/^["'`]+|["'`]+$/g, '')
         .trim();
+
+    // NOTE: short explanation for the user
+    const noteMatch = /^NOTE:\s*(.+)$/i.exec(line);
+    if (noteMatch && !note) {
+      const rawNote = stopAtDirective(noteMatch[1]);
       if (rawNote) note = rawNote.slice(0, 260);
+      continue;
+    }
+
+    // NEXT: suggested follow-up action between the two AIs
+    const nextMatch = /^NEXT:\s*(.+)$/i.exec(line);
+    if (nextMatch && !nextStep) {
+      const rawNext = stopAtDirective(nextMatch[1]);
+      if (rawNext) nextStep = rawNext.slice(0, 220);
+      continue;
+    }
+
+    // ASK: clarifying question from the partner AI to the user
+    const askMatch = /^ASK:\s*(.+)$/i.exec(line);
+    if (askMatch && !askUser) {
+      const rawAsk = stopAtDirective(askMatch[1]);
+      if (rawAsk) askUser = rawAsk.slice(0, 260);
+      continue;
+    }
+
+    // CF2_CHECK: [optional path] — inspect CF2~ metadata without ever revealing plaintext
+    const cf2CheckMatch = /^CF2_CHECK:\s*(.*)$/i.exec(line);
+    if (cf2CheckMatch) {
+      const rawTarget = cf2CheckMatch[1].replace(/[`'"]/g, '').trim();
+      const cleanPath = rawTarget ? sanitizeFilePath(rawTarget) || undefined : undefined;
+      if (!toolRequests.some((r) => r.type === 'cf2_check' && r.path === cleanPath)) {
+        toolRequests.push({ type: 'cf2_check', path: cleanPath });
+      }
+      continue;
+    }
+
+    // CF2_VERIFY: CF2~... — validate checksum/byte structure without returning plaintext
+    const cf2VerifyMatch = /^CF2_VERIFY:\s*`?(CF2~[0-9A-Fa-f~:|/\\x]+)`?/i.exec(line);
+    if (cf2VerifyMatch) {
+      const payload = cf2VerifyMatch[1].trim();
+      if (!toolRequests.some((r) => r.type === 'cf2_verify' && r.payload === payload)) {
+        toolRequests.push({ type: 'cf2_verify', payload });
+      }
       continue;
     }
 
@@ -166,6 +219,9 @@ export function parseGeminiProtocolMessage(
   ) {
     return {
       note,
+      nextStep,
+      askUser,
+      cf2Count: cf2Count || undefined,
       toolRequests,
       patchResult: { operations: [], warnings: [], formatDetected: 'protocol' },
       hasProtocolTags: true,
@@ -174,9 +230,14 @@ export function parseGeminiProtocolMessage(
 
   return {
     note,
+    nextStep,
+    askUser,
+    cf2Count: cf2Count || undefined,
     toolRequests,
     patchResult,
-    hasProtocolTags: Boolean(note || toolRequests.length > 0 || patchResult.formatDetected === 'protocol'),
+    hasProtocolTags: Boolean(
+      note || nextStep || askUser || toolRequests.length > 0 || patchResult.formatDetected === 'protocol'
+    ),
   };
 }
 
@@ -212,8 +273,71 @@ export function executeGeminiToolRequests(options: {
   const responseSections: string[] = [];
   const items: ExecutedToolResult['items'] = [];
   const summaryParts: string[] = [];
+  let sawCf2InOutput = false;
 
-  for (const req of requests.slice(0, 8)) {
+  for (const req of requests.slice(0, 12)) {
+    if (req.type === 'cf2_verify') {
+      const meta = inspectCf2Metadata(req.payload);
+      responseSections.push(
+        [
+          `CF2_VERIFY_RESULT:`,
+          `- Preview: ${meta.tokenPreview}`,
+          `- Stato: ${meta.status}${meta.reason ? ` (${meta.reason})` : ''}`,
+          `- Salt: ${meta.saltHex} | CRC16: ${meta.crcHex} | Byte dati: ${meta.byteCount} | Decoy: ${meta.decoyCount}`,
+          `- Sicurezza: il valore decifrato NON viene mai inviato all'AI.`,
+        ].join('\n')
+      );
+      items.push({
+        label: `Verifica CF2~ (${meta.crcHex})`,
+        detail: meta.status === 'valid' ? `valida · ${meta.byteCount}B` : meta.status === 'malformed' ? 'malformata' : 'seed diverso/errato',
+        found: meta.status !== 'malformed',
+      });
+      summaryParts.push('verificare una stringa CF2~');
+      continue;
+    }
+
+    if (req.type === 'cf2_check') {
+      const targets = req.path
+        ? [findMatchingFile(req.path, files)].filter((f): f is ProjectFile => Boolean(f && !f.isBinary))
+        : textFiles.filter((f) => !isInternalArtifactPath(f.path) && !isNoiseFilePath(f.path, f.content));
+      const reportLines: string[] = [];
+      let totalFound = 0;
+      for (const tf of targets) {
+        if (!tf.content.includes('CF2~')) continue;
+        const hits = scanCf2Payloads(tf.content);
+        for (const h of hits) {
+          totalFound += 1;
+          reportLines.push(
+            `- ${tf.path}:${h.lineNumber} | ${h.tokenPreview} | ${h.status} | salt=${h.saltHex} crc=${h.crcHex} bytes=${h.byteCount} decoy=${h.decoyCount}`
+          );
+        }
+      }
+      if (reportLines.length > 0) {
+        sawCf2InOutput = true;
+        responseSections.push(
+          `CF2_CHECK_RESULT (${totalFound} stringhe trovate; nessun testo in chiaro esposto):\n${reportLines.join('\n')}`
+        );
+        items.push({
+          label: req.path ? `CF2~ in ${req.path}` : 'Scansione CF2~',
+          detail: `${totalFound} trovate`,
+          found: true,
+        });
+      } else {
+        responseSections.push(
+          req.path
+            ? `CF2_CHECK_RESULT "${req.path}": nessuna stringa CF2~ trovata.`
+            : `CF2_CHECK_RESULT: nessuna stringa CF2~ trovata nel progetto.`
+        );
+        items.push({
+          label: req.path ? `CF2~ in ${req.path}` : 'Scansione CF2~',
+          detail: '0 trovate',
+          found: false,
+        });
+      }
+      summaryParts.push('controllare le stringhe CF2~');
+      continue;
+    }
+
     if (req.type === 'map') {
       responseSections.push(`PROJECT_MAP:\n${buildProjectIndex(files)}`);
       items.push({ label: 'Mappa progetto', detail: `${files.length} file`, found: true });
@@ -390,6 +514,23 @@ export function executeGeminiToolRequests(options: {
       continue;
     }
 
+    // Handle flattened single-line huge files (e.g. minified mobile copy-paste) safely
+    if (total <= 3 && file.content.length > 10000) {
+      const preview = file.content.slice(0, 8000);
+      responseSections.push(
+        `FILE_FLATTENED: ${file.path} (${file.content.length} caratteri su ${total} righe — anteprima primi 8.000 caratteri)\n\`\`\`${lang}\n${preview}\n\`\`\`\n(File compresso su poche righe: modifica con PATCH: mirato o chiedi file completo riformattato.)`
+      );
+      items.push({
+        label: `Anteprima ${file.path}`,
+        detail: `${Math.round(file.content.length / 1000)}KB su ${total}r`,
+        found: true,
+      });
+      summaryParts.push(`leggere ${file.path}`);
+      continue;
+    }
+
+    if (file.content.includes('CF2~')) sawCf2InOutput = true;
+
     const hasExplicitRange = Boolean(req.startLine);
     const start = hasExplicitRange ? Math.min(total, Math.max(1, req.startLine!)) : 1;
     const rawEnd = hasExplicitRange
@@ -416,46 +557,61 @@ export function executeGeminiToolRequests(options: {
     summaryParts.push(`leggere ${file.path}`);
   }
 
-  const replyPrompt = [
-    `[PATCHSTUDIO_BRIDGE v2 | Risposta automatica #${round} | Progetto: "${projectName}"]`,
+  const cf2SafetyRule = sawCf2InOutput
+    ? `\nREGOLA CF2~: uno o più file contengono stringhe cifrate CF2~. Preservale INTERE carattere per carattere (mai troncarle con "..."), non chiedere mai token in chiaro.`
+    : '';
+
+  const rawReplyPrompt = [
+    `[PATCHSTUDIO_BRIDGE v3 | Risposta automatica #${round} | Progetto: "${projectName}"]`,
     `Ecco i dati reali che hai richiesto:`,
     ``,
     responseSections.join('\n\n'),
+    cf2SafetyRule,
     ``,
     `Richiesta originale dell'utente: ${originalRequest}`,
     ``,
-    `Prossimo passo (scegli UNA SOLA opzione, NON mescolare mai lettura e patch, NON usare MAI <<< o >>>):`,
-    `1. Se ti serve ancora un file, una dipendenza o una ricerca prima di modificare, rispondi SOLO con:`,
+    `Prossimo passo (scegli UNA SOLA opzione, NON mescolare lettura e patch, MANTIENI sempre gli a capo, NON usare MAI <<< o >>>):`,
+    `1. Se ti serve ancora ispezionare il progetto, rispondi SOLO con:`,
     `   READ: percorso/file.tsx:1-200  (usa sempre inizio-fine per file > 450 righe)`,
-    `   OUTLINE: percorso/file.tsx     (indice numerato delle sezioni di file grandi)`,
-    `   DEPS: percorso/file.tsx        (vedi cosa importa e chi lo importa)`,
-    `   SEARCH: termine1|termine2      (ricerca rapida nel progetto pulito)`,
-    `   (NON scrivere blocchi @@FIND@@ o commenti segnaposto mentre chiedi un READ:.)`,
-    `2. Se ora hai letto tutto il codice reale necessario, applica subito:`,
+    `   OUTLINE: percorso/file.tsx     (indice numerato delle sezioni)`,
+    `   DEPS: percorso/file.tsx        (import e chi usa il file)`,
+    `   SEARCH: termine1|termine2      (ricerca rapida nel codice pulito)`,
+    `   CF2_CHECK: [percorso/file]     (metadati sicuri delle stringhe CF2~, zero segreti in chiaro)`,
+    `   CF2_VERIFY: CF2~...            (verifica struttura/checksum CF2~ senza decifrare)`,
+    `   ASK: domanda breve             (solo se devi chiedere una scelta all'utente)`,
+    `2. Se hai tutto il codice reale necessario, applica subito:`,
     `   NOTE: frase breve in italiano su cosa hai modificato`,
-    `   - Per poche righe (metti OGNI tag PATCH, @@FIND@@, @@WITH@@, @@END@@ su una riga separata dentro il blocco e MANTIENI gli a capo del codice):`,
+    `   NEXT: eventuale passo successivo consigliato (opzionale)`,
     `   PATCH: percorso/file`,
     `   \`\`\`text`,
     `   @@FIND@@`,
-    `   righe esatte attuali (senza numeri di riga, con i normali a capo)`,
+    `   righe esatte attuali (senza numeri di riga, con normali a capo)`,
     `   @@WITH@@`,
-    `   nuove righe (con i normali a capo)`,
+    `   nuove righe (con normali a capo)`,
     `   @@END@@`,
     `   \`\`\``,
-    `   (NON mettere mai @@FIND@@, @@WITH@@, @@END@@ o commenti // sulla stessa riga del codice. Non inventare mai righe segnaposto.)`,
-    `   - Per file nuovi o riscritture complete (anche dotfiles come .env.example o .gitignore):`,
-    `   FILE: percorso/file`,
-    `   \`\`\`tsx`,
-    `   (codice completo)`,
-    `   \`\`\``,
-  ].join('\n');
+    `   (Per file nuovi/riscritture complete o dotfiles usa FILE: percorso/file seguito da blocco codice con tripli backtick.)`,
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n');
+
+  const redacted = redactPlaintextSecrets(rawReplyPrompt);
+  const replyPrompt =
+    redacted.count > 0
+      ? `[SICUREZZA: ${redacted.count} segreto/i in chiaro rimossi automaticamente prima della copia]\n\n${redacted.text}`
+      : redacted.text;
 
   const humanSummary =
     summaryParts.length > 0
-      ? `Gemini ha chiesto di ${summaryParts.join(' e ')}.`
-      : 'Gemini ha chiesto informazioni dal progetto.';
+      ? `L'AI ha chiesto di ${summaryParts.join(' e ')}.`
+      : "L'AI ha chiesto informazioni dal progetto.";
 
-  return { replyPrompt, humanSummary, items };
+  return {
+    replyPrompt,
+    humanSummary,
+    redactedSecretsCount: redacted.count || undefined,
+    items,
+  };
 }
 
 /**

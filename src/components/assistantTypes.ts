@@ -27,13 +27,39 @@ export interface ActiveBridgeSession {
   steps: RelayStep[];
 }
 
-export async function copyTextSafely(text: string): Promise<boolean> {
+export async function copyTextWithStatus(
+  text: string
+): Promise<'ok' | 'manual'> {
   try {
-    await navigator.clipboard.writeText(text);
-    return true;
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return 'ok';
+    }
   } catch {
-    return false;
+    // fallback below for iOS Safari / embedded WebViews
   }
+  try {
+    const helper = document.createElement('textarea');
+    helper.value = text;
+    helper.setAttribute('readonly', '');
+    helper.style.position = 'fixed';
+    helper.style.top = '0';
+    helper.style.left = '0';
+    helper.style.opacity = '0.01';
+    document.body.appendChild(helper);
+    helper.focus();
+    helper.select();
+    helper.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(helper);
+    return ok ? 'ok' : 'manual';
+  } catch {
+    return 'manual';
+  }
+}
+
+export async function copyTextSafely(text: string): Promise<boolean> {
+  return (await copyTextWithStatus(text)) === 'ok';
 }
 
 export interface BuildToolReplyStepArgs {
@@ -82,14 +108,20 @@ export async function buildToolReplyStep({
         ? `Risposta lunga divisa in ${chunks.length} parti`
         : `Ho già risposto a ${aiName}`;
 
+  const securityNote =
+    executed.redactedSecretsCount && executed.redactedSecretsCount > 0
+      ? ` (Protetti ${executed.redactedSecretsCount} segreto/i in chiaro prima della copia.)`
+      : '';
+
   const description =
-    kind === 'mixed'
+    (kind === 'mixed'
       ? isMulti
         ? `${executed.humanSummary} Risposta lunga: divisa in ${chunks.length} parti o scaricabile come .txt.`
         : `${executed.humanSummary} Risposta copiata: incollala su ${aiName}.`
       : isMulti
         ? `${executed.humanSummary} Risposta lunga: inviala in ${chunks.length} parti (Parte 1 copiata) oppure allega il file .txt.`
-        : `${executed.humanSummary} Risposta con il codice reale già copiata: incollala su ${aiName} e torna qui.`;
+        : `${executed.humanSummary} Risposta con il codice reale già copiata: incollala su ${aiName} e torna qui.`) +
+    securityNote;
 
   return {
     step: {
