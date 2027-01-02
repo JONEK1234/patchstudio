@@ -13,6 +13,43 @@ import {
   getLangForFile,
 } from './protocolOutline';
 
+function buildBridgeBestPractices(userRequest: string, files: ProjectFile[]): string[] {
+  const hints: string[] = [];
+  const reqLower = userRequest.toLowerCase();
+  const hasDoubleTapHook = files.some((f) => f.path.endsWith('useDoubleTapAction.ts'));
+  const hasTokenExample = files.some(
+    (f) => !f.isBinary && f.content.includes('DEFAULT_TOKEN_EXAMPLE')
+  );
+  const hasCf2Decoder = files.some((f) => f.path.endsWith('cf2Decoder.ts'));
+
+  const wantsTapPattern =
+    /doppio\s*(?:tap|clic|click|tocco)|double[\s-]?tap|dblclick|disabled|pointer-events|touch|android/.test(
+      reqLower
+    );
+  const wantsTokenPattern =
+    /cf2~|token|decrypt|decifr|cifr|esemp|placeholder|\b123\b|default_token/.test(reqLower);
+
+  if (wantsTapPattern || hasDoubleTapHook) {
+    hints.push(
+      `TAP/DISABILITATI ANDROID: su Android un <button disabled> o un contenitore pointer-events-none blocca i tocchi. Avvolgi il pulsante in un <div> con select-none touch-manipulation fuori da pointer-events-none, metti pointer-events-none sul <button> interno (accessibilità tastiera via e.detail === 0) e ${
+        hasDoubleTapHook
+          ? 'riusa src/hooks/useDoubleTapAction.ts'
+          : 'estrai Pointer Events + useRef in un hook dedicato (soglia anti-scroll + cleanup timer)'
+      } invece di mischiare onPointerDown/onClick/dataset.`
+    );
+  }
+
+  if (wantsTokenPattern || hasTokenExample || hasCf2Decoder) {
+    hints.push(
+      `TOKEN/ESEMPI CF2~: prima di sostituire un valore d'esempio (es. DEFAULT_TOKEN_EXAMPLE), fai SEARCH:/DEPS: su tutti i file che lo usano, riusa un'unica costante senza duplicare la stringa CF2~ e rimuovi eventuali controlli di submit che rifiutano il valore precompilato (es. cleaned === DEFAULT_TOKEN_EXAMPLE). ${
+        hasCf2Decoder ? 'Codifica/decodifica solo via encodeCf2/decodeCf2 in src/utils/cf2Decoder.ts.' : ''
+      }`.trim()
+    );
+  }
+
+  return hints;
+}
+
 export function buildProtocolInitialPrompt(options: {
   projectName: string;
   userRequest: string;
@@ -143,6 +180,8 @@ export function buildProtocolInitialPrompt(options: {
       ? `SICUREZZA CF2~: PatchStudio gestisce nativamente stringhe cifrate CF2~ (${cf2FilesHits} nel progetto${cf2RequestHits.length > 0 ? `, ${cf2RequestHits.length} nella richiesta` : ''}). Non chiedere mai token in chiaro, usa CF2_CHECK: per controllare i metadati e preserva sempre intatte le stringhe CF2~ esistenti senza troncarle.`
       : `SICUREZZA CF2~: non scrivere né richiedere mai token/chiavi in chiaro nel codice; PatchStudio supporta il formato cifrato CF2~ (usa CF2_CHECK: o src/utils/cf2Decoder.ts).`;
 
+  const bridgeHints = buildBridgeBestPractices(userRequest, files);
+
   const assembled = [
     `[PATCHSTUDIO_BRIDGE v3 | Modalità: PONTE AUTOMATICO | Stack: ${stackLabel} | Progetto: "${projectName}"]`,
     `Stai parlando direttamente con PatchStudio, che gestisce i file reali dell'utente al posto suo.`,
@@ -154,6 +193,7 @@ export function buildProtocolInitialPrompt(options: {
     codeBlockSection,
     ``,
     cf2Note,
+    ...bridgeHints,
     ``,
     `COME RISPONDERE (scegli UNA SOLA opzione A oppure B, MANTIENI sempre gli a capo, NON usare MAI simboli <<< o >>>):`,
     `A) Se devi esplorare il progetto, controllare CF2~ o leggere file grandi (>450 righe), rispondi SOLO con questi comandi:`,
@@ -180,6 +220,7 @@ export function buildProtocolInitialPrompt(options: {
     `\`\`\``,
     `(Obbligatorio: includi PATCH: percorso/nomefile, metti @@FIND@@, @@WITH@@, @@END@@ ciascuno su una riga separata dentro il blocco e NON schiacciare il codice su una riga sola.)`,
     `(Per file nuovi, dotfiles come .env.example/.gitignore o riscritture ampie usa FILE: percorso/nomefile seguito da tripli backtick.)`,
+    `(Su file >250 righe, se modifichi logica complessa + JSX, estrai prima un hook/helper con FILE: e applica una PATCH: corta e mirata.)`,
     `Per eliminare un file usa DELETE: percorso/nomefile`,
     errorBlock,
     `RICHIESTA DELL'UTENTE:`,
@@ -266,7 +307,7 @@ export function buildPatchRetryPrompt(options: {
     bodySection,
     ``,
     `Rinvia la modifica includendo PATCH: ${file.path} e mettendo @@FIND@@, @@WITH@@, @@END@@ ciascuno su una riga separata dentro \`\`\`text (senza numeri di riga, mantenendo gli a capo).`,
-    `Se preferisci riscrivere una parte ampia di un file nuovo/modulo, usa FILE: ${file.path} (o un nuovo file).`,
+    `Se preferisci riscrivere una parte ampia di un file nuovo/modulo, usa FILE: ${file.path} (o estrai la logica in un hook dedicato con FILE: e invia una PATCH: breve).`,
     `Inizia con NOTE: breve descrizione in italiano.`,
   ]
     .filter(Boolean)

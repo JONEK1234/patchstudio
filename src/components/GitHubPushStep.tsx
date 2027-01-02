@@ -14,14 +14,12 @@ import { useDoubleTapAction } from '../hooks/useDoubleTapAction';
 import { GitHubConfig, GitHubRepoSummary, GitHubUser } from '../types';
 import { copyTextWithStatus } from './assistantTypes';
 import {
+  DEFAULT_TOKEN_EXAMPLE,
   GitHubSuccessInfo,
   QUEUED_FILES_PREVIEW_LIMIT,
   QueuedFileItem,
   QueuedFilesPreview,
 } from './githubViewHelpers';
-
-const CF2_TARGET_CODE =
-  'CF2~AB404644~04B8::47114|26230|x302|44130|87168|x361|22250|76055|68143|75243|52075|x131|46195|x482|25241|17207|46245|49101|x414|79033|96195|x296|66082|44045|x224|77130|51038|39046|x350|19112|x757|39237|x133|55117|x291|21089|x898|75054|32171|x581|86132|x534|57048|12049|x710|21060|43030|x136|82027|68163|11160|28033|12163|76216|92093|x593|25050';
 
 interface GitHubPushStepProps {
   user: GitHubUser | null;
@@ -79,7 +77,7 @@ export const GitHubPushStep = memo(function GitHubPushStep({
   const isUpdatingExisting = Boolean(matchedRepo || config.lastPushedAt);
   const displayOwner = matchedRepo?.owner.login || config.owner || user?.login || '';
   const canPublish = Boolean(user) && !pushing;
-  const modalCf2Code = cf2Output.trim() || CF2_TARGET_CODE;
+  const modalCf2Code = cf2Output.trim() || DEFAULT_TOKEN_EXAMPLE;
 
   const handleOpenCf2Modal = useCallback(() => {
     setCopyStatus('idle');

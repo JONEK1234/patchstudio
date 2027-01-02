@@ -274,6 +274,7 @@ export function executeGeminiToolRequests(options: {
   const items: ExecutedToolResult['items'] = [];
   const summaryParts: string[] = [];
   let sawCf2InOutput = false;
+  let sawTokenExampleInOutput = false;
 
   for (const req of requests.slice(0, 12)) {
     if (req.type === 'cf2_verify') {
@@ -530,6 +531,7 @@ export function executeGeminiToolRequests(options: {
     }
 
     if (file.content.includes('CF2~')) sawCf2InOutput = true;
+    if (file.content.includes('DEFAULT_TOKEN_EXAMPLE')) sawTokenExampleInOutput = true;
 
     const hasExplicitRange = Boolean(req.startLine);
     const start = hasExplicitRange ? Math.min(total, Math.max(1, req.startLine!)) : 1;
@@ -557,9 +559,10 @@ export function executeGeminiToolRequests(options: {
     summaryParts.push(`leggere ${file.path}`);
   }
 
-  const cf2SafetyRule = sawCf2InOutput
-    ? `\nREGOLA CF2~: uno o più file contengono stringhe cifrate CF2~. Preservale INTERE carattere per carattere (mai troncarle con "..."), non chiedere mai token in chiaro.`
-    : '';
+  const cf2SafetyRule =
+    sawCf2InOutput || sawTokenExampleInOutput
+      ? `\nREGOLA CF2~: uno o più file contengono stringhe cifrate CF2~ o DEFAULT_TOKEN_EXAMPLE. Preserva le stringhe CF2~ INTERE carattere per carattere (mai troncarle con "..."), riusa la stessa costante senza duplicarla, rimuovi eventuali controlli che rifiutano il valore precompilato al submit e non chiedere mai token in chiaro.`
+      : '';
 
   const rawReplyPrompt = [
     `[PATCHSTUDIO_BRIDGE v3 | Risposta automatica #${round} | Progetto: "${projectName}"]`,

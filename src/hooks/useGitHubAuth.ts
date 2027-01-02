@@ -85,8 +85,8 @@ export function useGitHubAuth({
     silentOnNetworkError = false
   ): Promise<boolean> {
     let cleaned = token.trim();
-    if (!cleaned || cleaned === DEFAULT_TOKEN_EXAMPLE) {
-      setError('Sostituisci l\'esempio "123" con il tuo token GitHub o una stringa CF2~.');
+    if (!cleaned) {
+      setError('Inserisci il tuo token GitHub o una stringa CF2~.');
       return false;
     }
     if (cleaned.startsWith('CF2~')) {
