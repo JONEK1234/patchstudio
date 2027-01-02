@@ -4,6 +4,7 @@ import {
   buildVercelConfigJson,
   extractRawBase64,
   ghApiFetch,
+  isExcludedFromRepoPush,
   sanitizeRepoFilePath,
   utf8ToBase64,
 } from './githubHelpers.ts';
@@ -52,6 +53,7 @@ app.post('/api/github/push', async (req, res) => {
   for (const f of rawFiles) {
     const cleanPath = sanitizeRepoFilePath(f.path);
     if (!cleanPath || typeof f.content !== 'string') continue;
+    if (isExcludedFromRepoPush(cleanPath)) continue;
     sanitizedFiles.push({
       path: cleanPath,
       content: f.content,

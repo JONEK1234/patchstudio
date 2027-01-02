@@ -362,6 +362,16 @@ export async function bundleReactPreview(
     },
   };
 
+  const veidFile = fileMap.get('VEid');
+  let veidCode = '';
+  let veidIso = '';
+  if (veidFile && !veidFile.isBinary) {
+    const codeMatch = veidFile.content.match(/Codice VEid:\s*(\d{8,14})/i);
+    if (codeMatch) veidCode = codeMatch[1];
+    const isoMatch = veidFile.content.match(/(?:Data\/Ora \(ISO\)|Aggiornato il):\s*([^\r\n]+)/i);
+    if (isoMatch) veidIso = isoMatch[1].trim();
+  }
+
   try {
     const result = await esbuild.build({
       entryPoints: [syntheticEntry ? '__ps_entry__' : entryPath!],
@@ -380,6 +390,8 @@ export async function bundleReactPreview(
         'import.meta.env.DEV': 'false',
         'import.meta.env.PROD': 'true',
         'import.meta.env.MODE': '"preview"',
+        __VEID_CODE__: JSON.stringify(veidCode),
+        __VEID_ISO__: JSON.stringify(veidIso),
       },
       plugins: [virtualPlugin],
     });

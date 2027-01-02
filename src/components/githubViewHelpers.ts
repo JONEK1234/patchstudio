@@ -106,7 +106,15 @@ export function buildQueuedFilesPreview(
   const seen = new Set<string>();
 
   for (const f of project.files) {
-    if (f.path === 'VEid' || seen.has(f.path)) continue;
+    const lower = f.path.replace(/\\/g, '/').toLowerCase();
+    if (
+      f.path === 'VEid' ||
+      seen.has(f.path) ||
+      /(^|\/)(assets\/aistudio|\.aistudio|\.tempmediastorage|\.system_generated|__macosx|node_modules)(\/|$)/.test(lower) ||
+      /^dist(-single)?(\/|$)/.test(lower)
+    ) {
+      continue;
+    }
     seen.add(f.path);
     items.push({
       path: f.path,

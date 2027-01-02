@@ -98,6 +98,8 @@ export function isNoiseFilePath(path: string, content?: string): boolean {
     isInternalArtifactPath(normalized) ||
     normalized.startsWith('dist/') ||
     normalized.includes('/dist/') ||
+    normalized.startsWith('dist-single/') ||
+    normalized.includes('/dist-single/') ||
     normalized.startsWith('build/') ||
     normalized.includes('/build/')
   ) {

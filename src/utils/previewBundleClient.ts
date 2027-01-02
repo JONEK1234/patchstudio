@@ -48,10 +48,12 @@ export async function requestPreviewBundle(params: {
 
     if (!res.ok) {
       let serverErr = '';
+      let serverWarnings: string[] = [];
       if (isJson) {
         try {
           const errData = (await res.json()) as BundleResponse;
           serverErr = errData.error || '';
+          if (Array.isArray(errData.warnings)) serverWarnings = errData.warnings;
         } catch {
           // fallback below
         }
@@ -68,7 +70,7 @@ export async function requestPreviewBundle(params: {
         html: '',
         error: serverErr || fallbackMsg,
         backendUnavailable: isMissingBackend,
-        warnings: [],
+        warnings: serverWarnings,
       };
     }
 

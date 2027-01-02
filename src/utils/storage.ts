@@ -20,15 +20,8 @@ export interface SaveResult {
 }
 
 function isStaleArtifactPath(filePath: string): boolean {
-  const lower = (filePath || '').replace(/\\/g, '/').toLowerCase();
-  return (
-    /(^|\/)\.aistudio(\/|$)/.test(lower) ||
-    /(^|\/)\.tempmediastorage(\/|$)/.test(lower) ||
-    /(^|\/)\.system_generated(\/|$)/.test(lower) ||
-    /(^|\/)__macosx(\/|$)/.test(lower) ||
-    /(^|\/)node_modules(\/|$)/.test(lower) ||
-    /(^|\/)\.git(\/|$)/.test(lower)
-  );
+  const l = (filePath || '').replace(/\\/g, '/').toLowerCase();
+  return /(^|\/)(\.aistudio|\.tempmediastorage|\.system_generated|__macosx|node_modules|\.git|assets\/aistudio)(\/|$)|^dist(-single)?(\/|$)/.test(l);
 }
 
 function estimateListBytes(list: Array<{ path?: string; content?: string }>): number {

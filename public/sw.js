@@ -1,10 +1,11 @@
 // PatchStudio Service Worker — fast offline-first app shell + legacy Workbox cache cleanup
 const CACHE_VERSION = '__PS_CACHE_VERSION__';
+const IS_DEV_TEMPLATE = CACHE_VERSION === '__' + 'PS_CACHE_VERSION' + '__';
 const CACHE_PREFIX = 'patchstudio-offline-';
 const SHELL_CACHE = `${CACHE_PREFIX}shell-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `${CACHE_PREFIX}runtime-${CACHE_VERSION}`;
 const FONTS_CACHE = `${CACHE_PREFIX}fonts-v1`;
-const KEEP_CACHES = new Set([SHELL_CACHE, RUNTIME_CACHE, FONTS_CACHE]);
+const KEEP_CACHES = IS_DEV_TEMPLATE ? new Set() : new Set([SHELL_CACHE, RUNTIME_CACHE, FONTS_CACHE]);
 
 const DEFAULT_PRECACHE = [
   '/',
@@ -56,15 +57,19 @@ function isHashedAsset(url) {
 }
 
 function shouldCacheStaticAsset(url, request) {
+  if (IS_DEV_TEMPLATE) return false;
   if (!isSameOrigin(url)) return false;
   if (url.pathname.startsWith('/api/')) return false;
+  if (url.pathname.startsWith('/src/')) return false;
+  if (url.pathname.startsWith('/@')) return false;
+  if (url.pathname.startsWith('/node_modules/')) return false;
   if (url.pathname.startsWith('/assets/aistudio/')) return false;
   if (url.pathname === '/sw.js') return false;
   if (isManifestRequest(url)) return false;
   if (request.method !== 'GET') return false;
   return (
     url.pathname.startsWith('/assets/') ||
-    /\.(?:js|mjs|css|png|jpg|jpeg|webp|gif|svg|ico|woff|woff2|ttf|json|html)$/i.test(
+    /\.(?:png|jpg|jpeg|webp|gif|svg|ico|woff|woff2|ttf)$/i.test(
       url.pathname
     )
   );
@@ -122,6 +127,10 @@ async function safeCachePut(cache, key, response, trimMax) {
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
+      if (IS_DEV_TEMPLATE) {
+        await self.skipWaiting();
+        return;
+      }
       const cache = await caches.open(SHELL_CACHE);
       await Promise.all(
         PRECACHE_URLS.map(async (assetUrl) => {
@@ -291,6 +300,7 @@ async function handleCacheFirstWithRevalidate(request, cacheName) {
 }
 
 self.addEventListener('fetch', (event) => {
+  if (IS_DEV_TEMPLATE) return;
   const { request } = event;
   if (request.method !== 'GET') return;
 

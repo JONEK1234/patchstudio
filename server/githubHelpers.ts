@@ -13,6 +13,20 @@ export function sanitizeRepoFilePath(raw: unknown): string | null {
   return cleaned;
 }
 
+export function isExcludedFromRepoPush(cleanPath: string): boolean {
+  const lower = cleanPath.toLowerCase();
+  return (
+    /(^|\/)assets\/aistudio(\/|$)/.test(lower) ||
+    /(^|\/)\.aistudio(\/|$)/.test(lower) ||
+    /(^|\/)\.tempmediastorage(\/|$)/.test(lower) ||
+    /(^|\/)\.system_generated(\/|$)/.test(lower) ||
+    /(^|\/)__macosx(\/|$)/.test(lower) ||
+    /(^|\/)node_modules(\/|$)/.test(lower) ||
+    /^dist-single(\/|$)/.test(lower) ||
+    /^dist(\/|$)/.test(lower)
+  );
+}
+
 export function utf8ToBase64(text: string): string {
   return Buffer.from(text, 'utf8').toString('base64');
 }

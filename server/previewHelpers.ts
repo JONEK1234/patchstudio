@@ -102,8 +102,7 @@ export function escapeHtml(text: string): string {
 
 export function stripTailwindDirectivesForBrowser(css: string): string {
   return css
-    .replace(/@import\s+["']tailwindcss["']\s*;/gi, '')
-    .replace(/@import\s+["']tailwindcss\/[^"']+["']\s*;/gi, '')
+    .replace(/@import\s+["']tailwindcss(?:\/[^"']+)?["'][^;]*;/gi, '')
     .replace(/@custom-variant\s+[^;]+;/gi, '')
     .replace(/@source\s+[^;]+;/gi, '')
     .replace(/@plugin\s+[^;]+;/gi, '')

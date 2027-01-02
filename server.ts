@@ -249,10 +249,20 @@ app.post('/api/preview/bundle', async (req, res) => {
         ? body.projectName.trim().slice(0, 120)
         : 'Anteprima App';
     const rawFiles = Array.isArray(body?.files) ? (body.files as PreviewInputFile[]) : [];
+    if (rawFiles.length === 0) {
+      res.status(400).json({
+        ok: false,
+        error: 'Nessun file ricevuto per la compilazione dell’anteprima.',
+        warnings: [],
+        stubbedPackages: [],
+        durationMs: 0,
+      });
+      return;
+    }
     const result = await bundleReactPreview(projectName, rawFiles, {
       skipServerAssets: Boolean(body?.skipServerAssets),
     });
-    res.json(result);
+    res.status(result.ok ? 200 : 422).json(result);
   } catch (err) {
     res.status(500).json({
       ok: false,

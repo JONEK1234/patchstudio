@@ -130,8 +130,10 @@ export function analyzeProjectFiles(
       }
     }
 
-    // Parse firebase config
-    if (baseName.includes('firebase') && baseName.includes('config') && ext === 'json' && !isBinary) {
+    const isArchivedAsset = isPastedAssetDumpPath(file.path) || /(^|\/)assets\/aistudio\//i.test(lowerPath);
+
+    // Parse firebase config (skip noise / archived attachments)
+    if (!isNoise && !isArchivedAsset && baseName.includes('firebase') && baseName.includes('config') && ext === 'json' && !isBinary) {
       database.hasFirebaseConfig = true;
       stackSet.add('Firebase');
       if (/"apiKey"\s*:\s*"[^"]{12,}"/i.test(file.content)) {
@@ -145,8 +147,8 @@ export function analyzeProjectFiles(
       }
     }
 
-    // Parse firestore.rules (per-match auth branch + hardcoded capability-key audit)
-    if (ext === 'rules' && !isBinary) {
+    // Parse firestore.rules (skip noise / archived attachments)
+    if (!isNoise && !isArchivedAsset && ext === 'rules' && !isBinary) {
       database.hasFirestoreRules = true;
       database.rulePaths = uniqueList([...database.rulePaths, ...symbols.rulesMatches], 15);
       const rulesAudit = auditFirestoreRules(file, textFiles);
@@ -161,8 +163,8 @@ export function analyzeProjectFiles(
       audit.push(...rulesAudit.issues);
     }
 
-    // Collect monolithic source files to emit ONE grouped summary after the loop
-    if (!isBinary && !isNoise && (category === 'code' || category === 'ui') && lines > 500) {
+    // Collect monolithic source files (skip noise / archived attachments)
+    if (!isBinary && !isNoise && !isArchivedAsset && (category === 'code' || category === 'ui') && lines > 500) {
       monoliths.push({ path: file.path, lines });
     }
 

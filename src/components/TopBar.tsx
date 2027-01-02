@@ -104,13 +104,13 @@ export const TopBar = memo(function TopBar({
               }
             }}
             title={VEID_TITLE}
-            className="flex flex-col justify-center shrink-0 select-none cursor-pointer hover:opacity-80 transition-opacity leading-none"
+            className="flex flex-col justify-center gap-0.5 shrink-0 select-none cursor-pointer hover:opacity-80 transition-opacity leading-tight"
           >
-            <span className="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+            <span className="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white whitespace-nowrap leading-tight">
               PatchStudio
             </span>
             {VEID_PARTS && (
-              <span className="mt-1 flex items-center gap-1 text-[9px] font-mono tabular-nums tracking-tight whitespace-nowrap leading-none text-slate-400 dark:text-slate-500">
+              <span className="flex items-center gap-1 text-[10px] font-mono tabular-nums tracking-tight whitespace-nowrap leading-tight text-slate-400 dark:text-slate-500">
                 <span>{VEID_PARTS.date}</span>
                 {VEID_PARTS.time && (
                   <>

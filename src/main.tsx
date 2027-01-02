@@ -103,26 +103,49 @@ if (typeof window !== 'undefined') {
   if (canRegisterSw) {
     const sw = getSafeServiceWorker();
     if (sw) {
-      try {
-        sw.register('/sw.js', { scope: '/', updateViaCache: 'none' })
-          .then((reg) => {
-            reg.addEventListener('updatefound', () => {
-              const installing = reg.installing;
-              if (!installing) return;
-              installing.addEventListener('statechange', () => {
-                if (installing.state === 'installed' && sw.controller) {
-                  installing.postMessage({ type: 'SKIP_WAITING' });
-                }
+      if (import.meta.env.DEV) {
+        // In Vite dev preview, remove any previously cached unversioned SW so fresh CSS/JS always loads.
+        try {
+          if (typeof caches !== 'undefined') {
+            caches
+              .keys()
+              .then((keys) =>
+                Promise.all(
+                  keys
+                    .filter((k) => k.includes('__PS_CACHE_VERSION__'))
+                    .map((k) => caches.delete(k))
+                )
+              )
+              .catch(() => {});
+          }
+          sw.getRegistrations()
+            .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+            .catch(() => {});
+        } catch {
+          // ignore cleanup errors in sandboxed iframes
+        }
+      } else {
+        try {
+          sw.register('/sw.js', { scope: '/', updateViaCache: 'none' })
+            .then((reg) => {
+              reg.addEventListener('updatefound', () => {
+                const installing = reg.installing;
+                if (!installing) return;
+                installing.addEventListener('statechange', () => {
+                  if (installing.state === 'installed' && sw.controller) {
+                    installing.postMessage({ type: 'SKIP_WAITING' });
+                  }
+                });
               });
+              reg.update().catch(() => {});
+              window.dispatchEvent(new CustomEvent('ps-sw-updated', { detail: { ok: true } }));
+            })
+            .catch(() => {
+              window.dispatchEvent(new CustomEvent('ps-sw-updated', { detail: { ok: false } }));
             });
-            reg.update().catch(() => {});
-            window.dispatchEvent(new CustomEvent('ps-sw-updated', { detail: { ok: true } }));
-          })
-          .catch(() => {
-            window.dispatchEvent(new CustomEvent('ps-sw-updated', { detail: { ok: false } }));
-          });
-      } catch {
-        window.dispatchEvent(new CustomEvent('ps-sw-updated', { detail: { ok: false } }));
+        } catch {
+          window.dispatchEvent(new CustomEvent('ps-sw-updated', { detail: { ok: false } }));
+        }
       }
     }
 
