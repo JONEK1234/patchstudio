@@ -60,17 +60,42 @@ export async function loadTokenFromBrowserVault(): Promise<string> {
   return '';
 }
 
-async function ghFetch<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetch(`https://api.github.com${path}`, {
-    ...init,
-    headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${token.trim()}`,
-      'X-GitHub-Api-Version': '2022-11-28',
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init.headers || {}),
-    },
-  });
+async function ghFetch<T>(
+  token: string,
+  path: string,
+  init: RequestInit = {},
+  attempt = 0
+): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 25_000);
+  let res: Response;
+  try {
+    res = await fetch(`https://api.github.com${path}`, {
+      ...init,
+      signal: init.signal || controller.signal,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token.trim()}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init.headers || {}),
+      },
+    });
+  } catch (err) {
+    clearTimeout(timeout);
+    if (attempt < 2 && !init.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+      return ghFetch<T>(token, path, init, attempt + 1);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt < 2) {
+    await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+    return ghFetch<T>(token, path, init, attempt + 1);
+  }
 
   if (!res.ok) {
     let msg = `Errore GitHub (${res.status})`;
@@ -126,14 +151,16 @@ export async function createGitHubRepo(
   });
 }
 
+const GH_ENCODER = new TextEncoder();
+
 function utf8ToBase64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  const chunkSize = 0x2000;
-  let binary = '';
+  const bytes = GH_ENCODER.encode(text);
+  const chunkSize = 0x8000;
+  const chunks: string[] = [];
   for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
   }
-  return btoa(binary);
+  return btoa(chunks.join(''));
 }
 
 function extractRawBase64(dataUrl: string): string {
@@ -352,7 +379,7 @@ export async function pushFilesToGitHub(options: {
   onProgress?.(`Caricamento ${totalFiles} file su GitHub...`);
   const treeItems: Array<{ path: string; mode: '100644'; type: 'blob'; sha: string }> = [];
   let completedCount = 0;
-  const BATCH_SIZE = 6;
+  const BATCH_SIZE = 4;
   for (let i = 0; i < totalFiles; i += BATCH_SIZE) {
     const batch = filesToPush.slice(i, i + BATCH_SIZE);
     const batchLabel = batch.map((f) => f.path).join(', ');

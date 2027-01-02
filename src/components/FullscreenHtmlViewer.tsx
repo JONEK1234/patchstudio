@@ -9,7 +9,7 @@ import {
   Share2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ProjectFile } from '../types';
 import { buildSingleFileHtml } from '../utils/bundler';
 import {
@@ -38,7 +38,7 @@ function slugify(name: string): string {
   );
 }
 
-export function FullscreenHtmlViewer({
+export const FullscreenHtmlViewer = memo(function FullscreenHtmlViewer({
   open,
   title,
   projectId,
@@ -95,13 +95,11 @@ export function FullscreenHtmlViewer({
     });
   }, [open, overrideHtml, files, projectId, title, reloadKey]);
 
-  const exportableHtml = useMemo(() => {
-    if (!open) return '';
-    return buildSingleFileHtml(files, {
+  const buildExportHtml = () =>
+    buildSingleFileHtml(files, {
       forPreview: false,
       titleFallback: title,
     });
-  }, [open, files, title]);
 
   if (!open) return null;
 
@@ -119,13 +117,13 @@ export function FullscreenHtmlViewer({
 
   const handleDownloadHtml = () => {
     const filename = `${slugify(title)}.html`;
-    triggerFileDownload(exportableHtml, filename, 'text/html;charset=utf-8');
+    triggerFileDownload(buildExportHtml(), filename, 'text/html;charset=utf-8');
     onToast(`Scaricato ${filename}`);
   };
 
   const handleShareHtml = async () => {
     const filename = `${slugify(title)}.html`;
-    const blob = new Blob([exportableHtml], { type: 'text/html;charset=utf-8' });
+    const blob = new Blob([buildExportHtml()], { type: 'text/html;charset=utf-8' });
     const status = await triggerNativeShareFile(blob, filename, 'text/html');
     if (status === 'shared') {
       onToast('HTML condiviso o salvato.');
@@ -273,4 +271,4 @@ export function FullscreenHtmlViewer({
       </div>
     </div>
   );
-}
+});

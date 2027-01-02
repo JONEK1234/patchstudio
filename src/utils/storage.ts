@@ -47,7 +47,21 @@ function openWorkspaceDb(): Promise<IDBDatabase> {
         db.createObjectStore(IDB_STORE);
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        try {
+          db.close();
+        } catch {
+          // ignore
+        }
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error || new Error('Errore apertura IndexedDB'));
   });
 }
@@ -63,33 +77,55 @@ function getDb(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
-function idbGet<T>(key: string): Promise<T | undefined> {
-  return getDb().then(
-    (db) =>
-      new Promise<T | undefined>((resolve, reject) => {
-        const tx = db.transaction(IDB_STORE, 'readonly');
-        const store = tx.objectStore(IDB_STORE);
-        const req = store.get(key);
-        req.onsuccess = () => resolve(req.result as T | undefined);
-        req.onerror = () => reject(req.error);
-      })
-  );
+function isClosedDbError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: string }).name || '';
+  return name === 'InvalidStateError' || name === 'TransactionInactiveError';
 }
 
-function idbPutMany(entries: Array<[string, unknown]>): Promise<void> {
-  return getDb().then(
-    (db) =>
-      new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(IDB_STORE, 'readwrite');
-        const store = tx.objectStore(IDB_STORE);
-        for (const [k, v] of entries) {
-          store.put(v, k);
-        }
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error || new Error('Errore scrittura IndexedDB'));
-        tx.onabort = () => reject(tx.error || new Error('Scrittura IndexedDB annullata'));
-      })
-  );
+function idbGet<T>(key: string, allowRetry = true): Promise<T | undefined> {
+  return getDb()
+    .then(
+      (db) =>
+        new Promise<T | undefined>((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, 'readonly');
+          const store = tx.objectStore(IDB_STORE);
+          const req = store.get(key);
+          req.onsuccess = () => resolve(req.result as T | undefined);
+          req.onerror = () => reject(req.error);
+        })
+    )
+    .catch((err) => {
+      if (allowRetry && isClosedDbError(err)) {
+        dbPromise = null;
+        return idbGet<T>(key, false);
+      }
+      throw err;
+    });
+}
+
+function idbPutMany(entries: Array<[string, unknown]>, allowRetry = true): Promise<void> {
+  return getDb()
+    .then(
+      (db) =>
+        new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          const store = tx.objectStore(IDB_STORE);
+          for (const [k, v] of entries) {
+            store.put(v, k);
+          }
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error || new Error('Errore scrittura IndexedDB'));
+          tx.onabort = () => reject(tx.error || new Error('Scrittura IndexedDB annullata'));
+        })
+    )
+    .catch((err) => {
+      if (allowRetry && isClosedDbError(err)) {
+        dbPromise = null;
+        return idbPutMany(entries, false);
+      }
+      throw err;
+    });
 }
 
 export function loadProjects(): { projects: Project[]; activeId: string } {
@@ -375,8 +411,10 @@ export function exportWorkspaceJson(projects: Project[]): void {
     exportedAt: new Date().toISOString(),
     projects,
   };
+  const isLarge = estimateProjectsBytes(projects) > 1_000_000;
+  const json = isLarge ? JSON.stringify(payload) : JSON.stringify(payload, null, 2);
   triggerFileDownload(
-    JSON.stringify(payload, null, 2),
+    json,
     `patchstudio-backup-${new Date().toISOString().slice(0, 10)}.json`,
     'application/json;charset=utf-8'
   );

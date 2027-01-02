@@ -65,3 +65,34 @@
   font-variant-ligatures: none;
   tab-size: 2;
 }
+
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}
+
+.cv-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+}
+
+.cv-pane {
+  contain: layout style;
+}
+
+.scroll-smooth-gpu {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+

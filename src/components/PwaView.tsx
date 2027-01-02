@@ -1,5 +1,5 @@
 import { Check, Copy, ImagePlus, Smartphone, Trash2 } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import React, { memo, useEffect, useState } from 'react';
 import { PWAConfig, Project } from '../types';
 import {
   INSTALL_BUTTON_SNIPPET,
@@ -13,7 +13,7 @@ interface PwaViewProps {
   onApplyPwaFiles: (config: PWAConfig) => Promise<void>;
 }
 
-export function PwaView({ project, onUpdatePwaConfig, onApplyPwaFiles }: PwaViewProps) {
+export const PwaView = memo(function PwaView({ project, onUpdatePwaConfig, onApplyPwaFiles }: PwaViewProps) {
   const [config, setConfig] = useState<PWAConfig>(project.pwa);
   const [previewIcons, setPreviewIcons] = useState<GeneratedIconSet | null>(null);
   const [applying, setApplying] = useState(false);
@@ -384,4 +384,4 @@ export function PwaView({ project, onUpdatePwaConfig, onApplyPwaFiles }: PwaView
       </div>
     </div>
   );
-}
+});

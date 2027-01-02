@@ -116,7 +116,7 @@ export function MobileSaveSheet({ payload, onClose, onToast }: MobileSaveSheetPr
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-[2px] p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+      className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/70 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

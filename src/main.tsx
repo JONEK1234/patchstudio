@@ -23,6 +23,22 @@ class AppErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
+      const repairAndReload = async () => {
+        try {
+          if (typeof caches !== 'undefined') {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((k) => caches.delete(k)));
+          }
+          if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map((r) => r.unregister()));
+          }
+        } catch {
+          // ignore recovery cleanup errors
+        }
+        window.location.reload();
+      };
+
       return (
         <div className="h-screen flex items-center justify-center p-6 bg-[#0C0E12] text-white">
           <div className="max-w-md w-full p-6 rounded-2xl bg-[#13161C] border border-[#252B37] space-y-4 text-center">
@@ -30,13 +46,24 @@ class AppErrorBoundary extends React.Component<
             <p className="text-xs text-slate-400 font-mono break-all">
               {this.state.message}
             </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white"
-            >
-              Ricarica PatchStudio
-            </button>
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="w-full sm:w-auto px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white"
+              >
+                Ricarica PatchStudio
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void repairAndReload();
+                }}
+                className="w-full sm:w-auto px-4 py-2 rounded-lg text-sm font-medium border border-[#343C4D] hover:bg-[#1D2330] text-slate-200"
+              >
+                Ripristina cache
+              </button>
+            </div>
           </div>
         </div>
       );
@@ -45,11 +72,14 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
-createRoot(document.getElementById('root')!).render(
-  <AppErrorBoundary>
-    <App />
-  </AppErrorBoundary>
-);
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  createRoot(rootEl).render(
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
+  );
+}
 
 function getSafeServiceWorker(): ServiceWorkerContainer | null {
   try {

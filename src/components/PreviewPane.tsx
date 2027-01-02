@@ -1,38 +1,17 @@
-import {
-  AlertTriangle,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  Loader2,
-  Maximize2,
-  Monitor,
-  MousePointerClick,
-  RefreshCw,
-  Smartphone,
-  Tablet,
-  Terminal,
-  Trash2,
-  Upload,
-  Wrench,
-  X,
-} from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePreviewIframeBridge } from '../hooks/usePreviewIframeBridge';
+import { PreviewBundleError } from './PreviewBundleError';
+import { PreviewConsoleDrawer } from './PreviewConsoleDrawer';
+import { PreviewToolbar } from './PreviewToolbar';
+import { requestPreviewBundle } from '../utils/previewBundleClient';
+import { Loader2, Maximize2, MousePointerClick, Upload, X } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PreviewConsoleEntry, PreviewViewport, ProjectFile } from '../types';
 import {
   buildSingleFileHtml,
   buildVitePreviewFallback,
   isReactViteProject,
 } from '../utils/bundler';
-import {
-  buildIphoneDownloadBridgeScript,
-  loadProjectIframeStorage,
-} from '../utils/iphoneDownload';
-import {
-  buildClientAssetScript,
-  prepareFilesForServerBundle,
-  PREVIEW_ASSETS_PLACEHOLDER,
-} from '../utils/previewAssets';
+import { loadProjectIframeStorage } from '../utils/iphoneDownload';
 import {
   buildVisualEditorScript,
   VisualImageEditPayload,
@@ -63,16 +42,9 @@ const VIEWPORT_WIDTH: Record<PreviewViewport, string> = {
   mobile: '390px',
 };
 
-interface BundleResponse {
-  ok: boolean;
-  html?: string;
-  error?: string;
-  warnings?: string[];
-  stubbedPackages?: string[];
-  durationMs?: number;
-}
+const MAX_VISUAL_IMAGE_BYTES = 6 * 1024 * 1024;
 
-export function PreviewPane({
+export const PreviewPane = memo(function PreviewPane({
   projectId,
   projectName,
   files,
@@ -110,8 +82,26 @@ export function PreviewPane({
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const pendingImagePayloadRef = useRef<VisualImageEditPayload | null>(null);
   const visualEditDirtyRef = useRef(false);
+  const editExitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editModeRef = useRef(editMode);
   editModeRef.current = editMode;
+
+  useEffect(() => {
+    return () => {
+      if (editExitTimerRef.current) clearTimeout(editExitTimerRef.current);
+      if (copiedErrorTimerRef.current) clearTimeout(copiedErrorTimerRef.current);
+    };
+  }, []);
+
+  // Clear cached live bundle when switching projects so stale HTML never lingers in RAM
+  useEffect(() => {
+    abortRef.current?.abort();
+    setFrozenSrcDoc(null);
+    setEditMode(false);
+    setBundleState({ loading: false, html: '', error: null, backendUnavailable: false, warnings: [] });
+    visualEditDirtyRef.current = false;
+  }, [projectId]);
 
   const hasFiles = files.length > 0;
   const isReactVite = useMemo(() => hasFiles && isReactViteProject(files), [hasFiles, files]);
@@ -142,112 +132,28 @@ export function PreviewPane({
     setBundleState((prev) => ({ ...prev, loading: true, error: null, backendUnavailable: false }));
 
     const timer = setTimeout(() => {
-      const payload = {
+      void requestPreviewBundle({
+        projectId,
         projectName,
-        skipServerAssets: true,
-        files: prepareFilesForServerBundle(files),
-      };
-
-      fetch('/api/preview/bundle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        files,
         signal: controller.signal,
-      })
-        .then(async (res) => {
-          const contentType = res.headers.get('content-type') || '';
-          const isJson = contentType.includes('application/json');
-
-          if (!res.ok) {
-            let serverErr = '';
-            if (isJson) {
-              try {
-                const errData = (await res.json()) as BundleResponse;
-                serverErr = errData.error || '';
-              } catch {
-                // fallback below
-              }
-            }
-            if (controller.signal.aborted) return;
-            const isMissingBackend = res.status === 404 || res.status === 405;
-            const fallbackMsg =
-              res.status === 413
-                ? 'Il progetto è troppo grande per la compilazione live. Puoi comunque vedere la Struttura app.'
-                : isMissingBackend
-                  ? 'Anteprima live React disponibile solo con server attivo (AI Studio). Su Vercel puoi comunque modificare, usare Ponte AI, Studio Codice e pubblicare normalmente.'
-                  : `Errore del compilatore live (${res.status}). Puoi comunque vedere la Struttura app.`;
-            setBundleState({
-              loading: false,
-              html: '',
-              error: serverErr || fallbackMsg,
-              backendUnavailable: isMissingBackend,
-              warnings: [],
-            });
-            if (isMissingBackend) {
-              setReactViewMode('structure');
-            }
-            return;
-          }
-
-          if (!isJson) {
-            if (controller.signal.aborted) return;
-            setBundleState({
-              loading: false,
-              html: '',
-              error:
-                'Anteprima live React disponibile solo con server attivo (AI Studio). Su Vercel puoi comunque modificare, usare Ponte AI, Studio Codice e pubblicare normalmente.',
-              backendUnavailable: true,
-              warnings: [],
-            });
-            setReactViewMode('structure');
-            return;
-          }
-
-          const data = (await res.json()) as BundleResponse;
-          if (controller.signal.aborted) return;
-          if (data.ok && data.html) {
-            const clientAssetScript = buildClientAssetScript(files);
-            const visualEditorScript = buildVisualEditorScript();
-            const iphoneBridgeScript = buildIphoneDownloadBridgeScript({
-              hosted: true,
-              persistedStorage: projectId ? loadProjectIframeStorage(projectId) : {},
-            });
-            const combinedScripts = `${iphoneBridgeScript}\n${clientAssetScript}\n${visualEditorScript}`;
-            const hydratedHtml = data.html.includes(PREVIEW_ASSETS_PLACEHOLDER)
-              ? data.html.replace(PREVIEW_ASSETS_PLACEHOLDER, combinedScripts)
-              : data.html.replace(/<\/head>/i, `${combinedScripts}\n</head>`);
-            visualEditDirtyRef.current = false;
-            setBundleState({
-              loading: false,
-              html: hydratedHtml,
-              error: null,
-              warnings: data.warnings || [],
-            });
-          } else {
-            setBundleState({
-              loading: false,
-              html: '',
-              error: data.error || 'Compilazione anteprima non riuscita.',
-              warnings: data.warnings || [],
-            });
-          }
-        })
-        .catch((err) => {
-          if (controller.signal.aborted) return;
-          const isAbort = err instanceof Error && err.name === 'AbortError';
-          if (isAbort) return;
-          setBundleState({
-            loading: false,
-            html: '',
-            error:
-              'Anteprima live React disponibile solo con server attivo (AI Studio). Su Vercel puoi comunque modificare, usare Ponte AI, Studio Codice e pubblicare normalmente.',
-            backendUnavailable: true,
-            warnings: [],
-          });
-          setReactViewMode('structure');
+      }).then((result) => {
+        if (result.aborted || controller.signal.aborted) return;
+        if (!result.error && result.html) {
+          visualEditDirtyRef.current = false;
+        }
+        setBundleState({
+          loading: false,
+          html: result.html,
+          error: result.error,
+          backendUnavailable: result.backendUnavailable,
+          warnings: result.warnings,
         });
-    }, 200);
-
+        if (result.backendUnavailable) {
+          setReactViewMode('structure');
+        }
+      });
+    }, 420);
     return () => {
       clearTimeout(timer);
       controller.abort();
@@ -257,6 +163,7 @@ export function PreviewPane({
   const staticSrcDoc = useMemo(() => {
     if (!hasFiles) return '';
     if (isReactVite) {
+      if (reactViewMode === 'live') return '';
       return buildVitePreviewFallback(files, projectName);
     }
     const persistedStorage = projectId ? loadProjectIframeStorage(projectId) : {};
@@ -265,7 +172,7 @@ export function PreviewPane({
       titleFallback: projectName,
       persistedStorage,
     });
-  }, [files, projectName, hasFiles, isReactVite, projectId]);
+  }, [files, projectName, hasFiles, isReactVite, reactViewMode, projectId]);
 
   const liveSrcDoc = isReactVite
     ? reactViewMode === 'live'
@@ -305,7 +212,9 @@ export function PreviewPane({
     } else {
       // Flush any still-focused text/input edit inside the iframe before clearing frozenSrcDoc
       sendEditModeToIframe(false);
-      window.setTimeout(() => {
+      if (editExitTimerRef.current) clearTimeout(editExitTimerRef.current);
+      editExitTimerRef.current = setTimeout(() => {
+        editExitTimerRef.current = null;
         const wasDirty = visualEditDirtyRef.current;
         visualEditDirtyRef.current = false;
         setEditMode(false);
@@ -317,99 +226,24 @@ export function PreviewPane({
     }
   };
 
-  useEffect(() => {
-    const handleMessage = (event: MessageEvent) => {
-      const data = event.data as {
-        source?: string;
-        level?: 'log' | 'warn' | 'error';
-        message?: string;
-        kind?: 'ready' | 'text' | 'input-value' | 'image-click';
-        oldText?: string;
-        newText?: string;
-        isInputField?: boolean;
-        inputName?: string;
-        inputPlaceholder?: string;
-        inputType?: string;
-        inputAttrValue?: string;
-        tagName?: string;
-        id?: string;
-        className?: string;
-        occurrenceIndex?: number;
-        parentTextSnippet?: string;
-        requestId?: string;
-        isBackground?: boolean;
-        src?: string;
-        originalSrc?: string;
-        bgCssUrl?: string;
-        originalBgCssUrl?: string;
-        alt?: string;
-      };
-      if (!data) return;
-
-      if (data.source === 'patchstudio-visual-edit') {
-        if (data.kind === 'ready') {
-          sendEditModeToIframe(editModeRef.current);
-          return;
-        }
-        if (
-          (data.kind === 'text' || data.kind === 'input-value') &&
-          typeof data.oldText === 'string' &&
-          typeof data.newText === 'string'
-        ) {
-          visualEditDirtyRef.current = true;
-          setEditCount((c) => c + 1);
-          onVisualTextEdit?.({
-            oldText: data.oldText,
-            newText: data.newText,
-            isInputField: data.kind === 'input-value' || Boolean(data.isInputField),
-            inputName: data.inputName,
-            inputPlaceholder: data.inputPlaceholder,
-            inputType: data.inputType,
-            inputAttrValue: data.inputAttrValue,
-            tagName: data.tagName,
-            id: data.id,
-            className: data.className,
-            occurrenceIndex: data.occurrenceIndex,
-            parentTextSnippet: data.parentTextSnippet,
-          });
-          return;
-        }
-        if (data.kind === 'image-click' && data.requestId) {
-          pendingImagePayloadRef.current = {
-            requestId: data.requestId,
-            isBackground: Boolean(data.isBackground),
-            src: data.src || '',
-            originalSrc: data.originalSrc || '',
-            bgCssUrl: data.bgCssUrl || '',
-            originalBgCssUrl: data.originalBgCssUrl || '',
-            alt: data.alt || '',
-            tagName: data.tagName,
-          };
-          imageInputRef.current?.click();
-          return;
-        }
-        return;
-      }
-
-      if (data.source !== 'patchstudio-preview' || !data.message) return;
-      onLog({
-        id: 'log_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-        level: data.level || 'log',
-        message: data.message,
-        timestamp: Date.now(),
-      });
-      if (data.level === 'error') {
-        setConsoleOpen(true);
-      }
-    };
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, [onLog, onVisualTextEdit, sendEditModeToIframe]);
+  usePreviewIframeBridge({
+    iframeRef,
+    editModeRef,
+    visualEditDirtyRef,
+    pendingImagePayloadRef,
+    imageInputRef,
+    sendEditModeToIframe,
+    setEditCount,
+    setConsoleOpen,
+    onLog,
+    onVisualTextEdit,
+  });
 
   const handleImageFilePicked = (file: File) => {
     const payload = pendingImagePayloadRef.current;
     pendingImagePayloadRef.current = null;
     if (!payload) return;
+    if (file.size > MAX_VISUAL_IMAGE_BYTES) return;
 
     const reader = new FileReader();
     reader.onload = () => {
@@ -437,8 +271,17 @@ export function PreviewPane({
     reader.readAsDataURL(file);
   };
 
-  const errorCount = consoleLogs.filter((l) => l.level === 'error').length;
-  const latestError = [...consoleLogs].reverse().find((l) => l.level === 'error');
+  const { errorCount, latestError } = useMemo(() => {
+    let count = 0;
+    let latest: PreviewConsoleEntry | undefined;
+    for (let i = consoleLogs.length - 1; i >= 0; i--) {
+      if (consoleLogs[i].level === 'error') {
+        count++;
+        if (!latest) latest = consoleLogs[i];
+      }
+    }
+    return { errorCount: count, latestError: latest };
+  }, [consoleLogs]);
 
   if (!hasFiles) {
     return (
@@ -492,122 +335,29 @@ export function PreviewPane({
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full bg-slate-100 dark:bg-[#090B0E]">
       {/* Preview toolbar */}
-      <div className="h-10 px-3 flex items-center justify-between gap-2 bg-white dark:bg-[#11141A] border-b border-slate-200 dark:border-[#232833] shrink-0">
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#181C24] p-0.5 rounded-md">
-            {(
-              [
-                { id: 'desktop', icon: Monitor, title: 'Desktop' },
-                { id: 'tablet', icon: Tablet, title: 'Tablet' },
-                { id: 'mobile', icon: Smartphone, title: 'Smartphone' },
-              ] as const
-            ).map(({ id, icon: Icon, title }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setViewport(id)}
-                title={title}
-                aria-label={title}
-                className={`p-1.5 rounded transition-colors ${
-                  viewport === id
-                    ? 'bg-white dark:bg-[#262D3A] text-slate-900 dark:text-white shadow-sm'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-              </button>
-            ))}
-          </div>
-
-          {isReactVite && (
-            <div className="flex items-center gap-0.5 bg-slate-100 dark:bg-[#181C24] p-0.5 rounded-md text-[11px] font-medium">
-              <button
-                type="button"
-                onClick={() => setReactViewMode('live')}
-                className={`px-2 py-1 rounded transition-colors ${
-                  reactViewMode === 'live'
-                    ? 'bg-white dark:bg-[#262D3A] text-slate-900 dark:text-white shadow-sm'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                Live
-              </button>
-              <button
-                type="button"
-                onClick={() => setReactViewMode('structure')}
-                className={`px-2 py-1 rounded transition-colors ${
-                  reactViewMode === 'structure'
-                    ? 'bg-white dark:bg-[#262D3A] text-slate-900 dark:text-white shadow-sm'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                Struttura
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {canVisualEdit && (
-            <button
-              type="button"
-              onClick={toggleEditMode}
-              title="Attiva modifica diretta: clicca su testi o immagini nell'anteprima"
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
-                editMode
-                  ? 'bg-blue-600 text-white shadow-sm hover:bg-blue-500'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1A1F29]'
-              }`}
-            >
-              <MousePointerClick className="w-3.5 h-3.5" />
-              <span>{editMode ? 'Modifica attiva' : 'Modifica'}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setConsoleOpen((o) => !o)}
-            className={`flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium transition-colors ${
-              errorCount > 0
-                ? 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1A1F29]'
-            }`}
-          >
-            <Terminal className="w-3.5 h-3.5" />
-            <span className="tabular-nums">
-              {errorCount > 0 ? `${errorCount} errori` : 'Console'}
-            </span>
-            {consoleOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
-          </button>
-
-          {onOpenFullscreen && (
-            <button
-              type="button"
-              onClick={() => onOpenFullscreen(isReactVite && reactViewMode === 'live' ? liveSrcDoc : undefined)}
-              title="Apri a schermo intero (perfetto su iPhone)"
-              aria-label="Apri a schermo intero"
-              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1F29] transition-colors"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Intero</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => {
-              setFrozenSrcDoc(null);
-              visualEditDirtyRef.current = false;
-              onRefresh();
-            }}
-            title="Ricarica anteprima"
-            aria-label="Ricarica anteprima"
-            className="p-1.5 rounded text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1A1F29] transition-colors"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
+      <PreviewToolbar
+        viewport={viewport}
+        onSelectViewport={setViewport}
+        isReactVite={isReactVite}
+        reactViewMode={reactViewMode}
+        onSelectReactViewMode={setReactViewMode}
+        canVisualEdit={canVisualEdit}
+        editMode={editMode}
+        onToggleEditMode={toggleEditMode}
+        consoleOpen={consoleOpen}
+        errorCount={errorCount}
+        onToggleConsole={() => setConsoleOpen((o) => !o)}
+        onOpenFullscreen={
+          onOpenFullscreen
+            ? () => onOpenFullscreen(isReactVite && reactViewMode === 'live' ? liveSrcDoc : undefined)
+            : undefined
+        }
+        onRefresh={() => {
+          setFrozenSrcDoc(null);
+          visualEditDirtyRef.current = false;
+          onRefresh();
+        }}
+      />
 
       {/* Hidden image replacement picker triggered when user clicks an image in visual edit mode */}
       <input
@@ -696,7 +446,7 @@ export function PreviewPane({
           }`}
         >
           {isReactVite && reactViewMode === 'live' && bundleState.loading && (
-            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-white/85 dark:bg-[#0D1118]/90 backdrop-blur-[1px]">
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-white/92 dark:bg-[#0D1118]/92">
               <Loader2 className="w-5 h-5 text-blue-600 dark:text-blue-400 animate-spin" />
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Avvio anteprima live…
@@ -705,112 +455,16 @@ export function PreviewPane({
           )}
 
           {isReactVite && reactViewMode === 'live' && bundleState.error && !bundleState.loading ? (
-            (() => {
-              const rawErr = bundleState.error || '';
-              const missingPkg = /Could not resolve "([^"]+)"/.exec(rawErr)?.[1];
-              const friendlyHint = missingPkg
-                ? `Dipendenza mancante nel compilatore: "${missingPkg}". Copia l’errore qui sotto per risolverlo subito.`
-                : /413|troppo grande|limite di dimensione/i.test(rawErr)
-                  ? 'Il progetto supera la dimensione massima del compilatore live. Puoi comunque usare Struttura app e Studio Codice.'
-                  : 'Controlla il dettaglio tecnico qui sotto oppure copialo negli appunti per incollarlo in chat.';
-              const diagnosticReport = [
-                `[PATCHSTUDIO — ERRORE ANTEPRIMA LIVE]`,
-                `Progetto: ${projectName}`,
-                `File nel progetto: ${files.length} | Tipo: React/TypeScript/Vite`,
-                `Host: ${typeof window !== 'undefined' ? window.location.origin : ''}`,
-                `Errore:`,
-                rawErr,
-                bundleState.warnings.length > 0
-                  ? `Avvisi:\n${bundleState.warnings.join('\n')}`
-                  : '',
-              ]
-                .filter(Boolean)
-                .join('\n');
-
-              const copyDiagnostic = async () => {
-                try {
-                  await navigator.clipboard.writeText(diagnosticReport);
-                } catch {
-                  const ta = document.createElement('textarea');
-                  ta.value = diagnosticReport;
-                  ta.style.position = 'fixed';
-                  ta.style.opacity = '0';
-                  document.body.appendChild(ta);
-                  ta.focus();
-                  ta.select();
-                  try {
-                    document.execCommand('copy');
-                  } finally {
-                    document.body.removeChild(ta);
-                  }
-                }
-                setCopiedError(true);
-                setTimeout(() => setCopiedError(false), 1800);
-              };
-
-              return (
-                <div className="h-full overflow-y-auto p-5 sm:p-6 bg-slate-50 dark:bg-[#0D1118] flex items-center justify-center">
-                  <div className="max-w-lg w-full rounded-xl border border-amber-200 dark:border-amber-900/60 bg-white dark:bg-[#141923] p-5 space-y-3 shadow-sm">
-                    <div className="flex items-start gap-2.5">
-                      <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
-                      <div className="space-y-1.5 min-w-0 flex-1">
-                        <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                          Impossibile avviare l’anteprima live
-                        </h3>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                          {friendlyHint}
-                        </p>
-                        <pre className="text-[11px] font-mono text-rose-700 dark:text-rose-300 whitespace-pre-wrap break-words bg-rose-50 dark:bg-rose-950/30 p-3 rounded-lg border border-rose-200/70 dark:border-rose-900/40 max-h-48 overflow-y-auto">
-                          {diagnosticReport}
-                        </pre>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => void copyDiagnostic()}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                          copiedError
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900'
-                        }`}
-                      >
-                        {copiedError ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copiedError ? 'Errore copiato!' : 'Copia errore'}</span>
-                      </button>
-                      {!bundleState.backendUnavailable && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void copyDiagnostic();
-                            onSendErrorToPrompt(diagnosticReport);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
-                        >
-                          <Wrench className="w-3.5 h-3.5" />
-                          <span>Chiedi a Gemini di correggere</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={onRefresh}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-[#2A3344] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1D2432] transition-colors"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        <span>Riprova</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setReactViewMode('structure')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-[#2A3344] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1D2432] transition-colors"
-                      >
-                        Vedi struttura app
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()
+            <PreviewBundleError
+              projectName={projectName}
+              fileCount={files.length}
+              error={bundleState.error}
+              warnings={bundleState.warnings}
+              backendUnavailable={bundleState.backendUnavailable}
+              onSendErrorToPrompt={onSendErrorToPrompt}
+              onRefresh={onRefresh}
+              onSwitchToStructure={() => setReactViewMode('structure')}
+            />
           ) : (
             <iframe
               ref={iframeRef}
@@ -825,58 +479,13 @@ export function PreviewPane({
         </div>
       </div>
 
-      {/* Collapsible runtime console */}
-      {consoleOpen && (
-        <div className="h-44 shrink-0 flex flex-col border-t border-slate-200 dark:border-[#232833] bg-white dark:bg-[#0E1117]">
-          <div className="h-9 px-3 flex items-center justify-between border-b border-slate-200 dark:border-[#1E232E]">
-            <span className="text-xs font-medium text-slate-700 dark:text-slate-300 tabular-nums">
-              Console anteprima ({consoleLogs.length})
-            </span>
-            <div className="flex items-center gap-2">
-              {latestError && (
-                <button
-                  type="button"
-                  onClick={() => onSendErrorToPrompt(latestError.message)}
-                  className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-blue-600 text-white hover:bg-blue-500 transition-colors"
-                >
-                  <Wrench className="w-3 h-3" />
-                  <span>Chiedi a Gemini di correggere</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onClearLogs}
-                title="Pulisci console"
-                className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-2 space-y-1 font-mono text-[11px]">
-            {consoleLogs.length === 0 ? (
-              <p className="text-slate-400 p-2">Nessun log o errore rilevato.</p>
-            ) : (
-              consoleLogs.map((entry) => (
-                <div
-                  key={entry.id}
-                  className={`px-2 py-1 rounded ${
-                    entry.level === 'error'
-                      ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
-                      : entry.level === 'warn'
-                        ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
-                        : 'text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  <span className="opacity-60 mr-2 uppercase">{entry.level}</span>
-                  <span className="break-all">{entry.message}</span>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
+      <PreviewConsoleDrawer
+        consoleOpen={consoleOpen}
+        consoleLogs={consoleLogs}
+        latestError={latestError}
+        onSendErrorToPrompt={onSendErrorToPrompt}
+        onClearLogs={onClearLogs}
+      />
     </div>
   );
-}
+});

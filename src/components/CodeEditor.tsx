@@ -1,5 +1,5 @@
 import { Check, Copy, Upload } from 'lucide-react';
-import React, { useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ProjectFile } from '../types';
 import { countLines } from '../utils/patchEngine';
 
@@ -9,9 +9,29 @@ interface CodeEditorProps {
   onReplaceBinaryFile?: (path: string, file: File) => void;
 }
 
-export function CodeEditor({ file, onChangeContent, onReplaceBinaryFile }: CodeEditorProps) {
+export const CodeEditor = memo(function CodeEditor({
+  file,
+  onChangeContent,
+  onReplaceBinaryFile,
+}: CodeEditorProps) {
   const [copied, setCopied] = useState(false);
-  const gutterRef = useRef<HTMLDivElement>(null);
+  const gutterRef = useRef<HTMLPreElement>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
+
+  const lineCount = file && !file.isBinary ? Math.max(1, countLines(file.content)) : 0;
+  const showGutter = lineCount > 0 && lineCount <= 4000;
+  const gutterText = useMemo(() => {
+    if (!showGutter) return '';
+    const out: string[] = new Array(lineCount);
+    for (let i = 0; i < lineCount; i++) out[i] = String(i + 1);
+    return out.join('\n');
+  }, [showGutter, lineCount]);
 
   if (!file) {
     return (
@@ -25,7 +45,11 @@ export function CodeEditor({ file, onChangeContent, onReplaceBinaryFile }: CodeE
     try {
       await navigator.clipboard.writeText(file.content);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 1600);
     } catch {
       // ignore clipboard errors
     }
@@ -72,12 +96,6 @@ export function CodeEditor({ file, onChangeContent, onReplaceBinaryFile }: CodeE
     );
   }
 
-  const lineCount = Math.max(1, countLines(file.content));
-  const showGutter = lineCount <= 2500;
-  const lineNumbers = showGutter
-    ? Array.from({ length: lineCount }, (_, idx) => idx + 1)
-    : [];
-
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Tab') {
       e.preventDefault();
@@ -119,15 +137,13 @@ export function CodeEditor({ file, onChangeContent, onReplaceBinaryFile }: CodeE
 
       <div className="flex-1 flex overflow-hidden relative">
         {showGutter && (
-          <div
+          <pre
             ref={gutterRef}
             aria-hidden="true"
-            className="w-12 shrink-0 py-3 pr-2.5 text-right select-none overflow-hidden bg-slate-50/80 dark:bg-[#0E1117] border-r border-slate-200/80 dark:border-[#1D222C] text-[12px] leading-6 font-mono tabular-nums text-slate-400 dark:text-slate-600"
+            className="w-12 shrink-0 m-0 py-3 pr-2.5 text-right select-none overflow-hidden bg-slate-50/80 dark:bg-[#0E1117] border-r border-slate-200/80 dark:border-[#1D222C] text-[12px] leading-6 font-mono tabular-nums text-slate-400 dark:text-slate-600"
           >
-            {lineNumbers.map((num) => (
-              <div key={num}>{num}</div>
-            ))}
-          </div>
+            {gutterText}
+          </pre>
         )}
 
         <textarea
@@ -146,4 +162,4 @@ export function CodeEditor({ file, onChangeContent, onReplaceBinaryFile }: CodeE
       </div>
     </div>
   );
-}
+});

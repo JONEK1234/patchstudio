@@ -1,3 +1,4 @@
+import { StudioGeminiReplySection } from './StudioGeminiReplySection';
 import {
   AlertTriangle,
   Check,
@@ -11,7 +12,7 @@ import {
   Sparkles,
   Wrench,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { PatchPreviewItem, ProjectFile } from '../types';
 import { ProjectStudyReport } from '../utils/codeStudio';
 import {
@@ -46,7 +47,7 @@ interface StudioGeminiPanelProps {
   onShowToast: (message: string) => void;
 }
 
-export function StudioGeminiPanel({
+export const StudioGeminiPanel = memo(function StudioGeminiPanel({
   projectName,
   files,
   report,
@@ -390,214 +391,28 @@ export function StudioGeminiPanel({
         </div>
       </div>
 
-      {/* Automatic tool reply card when Gemini asks READ: / SEARCH: / OUTLINE: */}
-      {pendingToolReply && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/60 space-y-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="space-y-1">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-                <FileText className="w-3.5 h-3.5 shrink-0" />
-                <span>Risposta automatica pronta per Gemini</span>
-              </div>
-              <p className="text-[11px] text-emerald-900/80 dark:text-emerald-200/80">
-                {pendingToolReply.humanSummary} Ho già copiato il codice reale richiesto: incollalo su Gemini e poi riporta qui la sua risposta.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {pendingToolReply.items.map((it, idx) => (
-              <span
-                key={idx}
-                className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
-                  it.found
-                    ? 'bg-white/80 dark:bg-black/20 border-emerald-200 dark:border-emerald-800/50 text-emerald-800 dark:text-emerald-300'
-                    : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/50 text-amber-800 dark:text-amber-300'
-                }`}
-              >
-                {it.label} ({it.detail})
-              </span>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                void copyText(
-                  pendingToolReply.replyPrompt,
-                  'tool-reply',
-                  'Risposta per Gemini copiata!'
-                )
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
-            >
-              {copiedId === 'tool-reply' ? (
-                <Check className="w-3.5 h-3.5" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" />
-              )}
-              <span>{copiedId === 'tool-reply' ? 'Copiata' : 'Copia di nuovo'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleDownloadTxt(pendingToolReply.replyPrompt, 'risposta-gemini')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-[#1A202C] border border-emerald-200 dark:border-emerald-800/60 text-slate-800 dark:text-slate-100"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Scarica .txt</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Step 2: Paste reply & apply directly */}
-      <div className="pt-3 border-t border-slate-200 dark:border-[#242B38] space-y-2.5">
-        <div className="flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200">
-          <ClipboardPaste className="w-3.5 h-3.5 text-emerald-500" />
-          <span>Incolla la risposta di Gemini (patch, file completi o richieste READ:/SEARCH:)</span>
-        </div>
-
-        <textarea
-          value={pasteText}
-          onChange={(e) => {
-            setPasteText(e.target.value);
-            if (previewItems !== null) setPreviewItems(null);
-            if (parseWarnings.length > 0) setParseWarnings([]);
-          }}
-          rows={3}
-          placeholder="Incolla qui qualsiasi risposta di Gemini (anche READ: percorso/file)..."
-          className="w-full px-3 py-2.5 rounded-lg text-xs font-mono bg-slate-50 dark:bg-[#0F131A] border border-slate-200 dark:border-[#252C3B] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 resize-y"
-        />
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleAnalyzeReply()}
-              disabled={!pasteText.trim()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 disabled:opacity-40 transition-opacity"
-            >
-              <Wrench className="w-3.5 h-3.5" />
-              <span>Elabora risposta</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleRequestFullFiles()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-[#1A202C] border border-slate-200 dark:border-[#2A3344] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#222A3A] transition-colors"
-            >
-              {copiedId === 'full-retry' ? (
-                <Check className="w-3.5 h-3.5 text-emerald-500" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" />
-              )}
-              <span>Chiedi file completi</span>
-            </button>
-          </div>
-
-          {appliedCount > 0 && onPushToGitHub && (
-            <button
-              type="button"
-              onClick={onPushToGitHub}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
-            >
-              <Github className="w-3.5 h-3.5" />
-              <span>Aggiorna su GitHub ({appliedCount} file)</span>
-            </button>
-          )}
-        </div>
-
-        {lastAiNote && (
-          <div className="text-[11px] text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-[#171C26] px-3 py-2 rounded-lg border border-slate-200 dark:border-[#262E3D]">
-            <strong>Gemini:</strong> {lastAiNote}
-          </div>
-        )}
-
-        {parseWarnings.length > 0 && (
-          <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-800 dark:text-amber-300 space-y-1">
-            {parseWarnings.map((w, idx) => (
-              <div key={idx} className="flex items-start gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{w}</span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {previewItems && previewItems.length > 0 && (
-          <div className="rounded-lg border border-slate-200 dark:border-[#242B38] bg-slate-50 dark:bg-[#0F131A] p-3 space-y-2.5">
-            <div className="space-y-2 max-h-48 overflow-y-auto">
-              {previewItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex items-center justify-between gap-2 text-[11px] font-mono"
-                >
-                  <span className="truncate text-slate-800 dark:text-slate-200">
-                    {item.operation.type.toUpperCase()} · {item.operation.path}
-                  </span>
-                  {item.status === 'ok' ? (
-                    <span className="shrink-0 text-emerald-600 dark:text-emerald-400">
-                      +{item.additions} / -{item.deletions}
-                    </span>
-                  ) : (
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-rose-600 dark:text-rose-400 max-w-[180px] truncate">
-                        {item.errorMessage || 'Non applicabile'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyRetryForItem(item)}
-                        className="px-2 py-0.5 rounded bg-white dark:bg-[#1B2230] border border-slate-200 dark:border-[#2A3344] text-[10px] font-sans font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50"
-                      >
-                        {copiedId === `retry-${item.id}` ? 'Copiato' : 'Copia correzione'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-[#242B38]">
-              <span className="text-[11px] text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                <span>
-                  {validCount} pronte
-                  {errorCount > 0 ? ` · ${errorCount} da rivedere` : ''}
-                </span>
-              </span>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {!isSelfSource && (
-                  <button
-                    type="button"
-                    onClick={() => handleApplyPreview(false)}
-                    disabled={validCount === 0}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-[#1B2230] border border-slate-200 dark:border-[#2A3344] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#232C3D] disabled:opacity-40 transition-colors"
-                  >
-                    <span>Solo applica</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => handleApplyPreview(!isSelfSource)}
-                  disabled={validCount === 0}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white transition-colors"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>
-                    {isSelfSource
-                      ? `Applica ${validCount} modifiche`
-                      : `Applica ${validCount} e vedi anteprima`}
-                  </span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+      <StudioGeminiReplySection
+        isSelfSource={isSelfSource}
+        pendingToolReply={pendingToolReply}
+        copiedId={copiedId}
+        pasteText={pasteText}
+        previewItems={previewItems}
+        parseWarnings={parseWarnings}
+        appliedCount={appliedCount}
+        lastAiNote={lastAiNote}
+        validCount={validCount}
+        errorCount={errorCount}
+        onPasteTextChange={setPasteText}
+        onCopyText={(t, id, l) => void copyText(t, id, l)}
+        onDownloadTxt={handleDownloadTxt}
+        onClearToolReply={() => setPendingToolReply(null)}
+        onRequestFullFiles={() => void handleRequestFullFiles()}
+        onAnalyzeReply={() => void handleAnalyzeReply()}
+        onApplyPreview={handleApplyPreview}
+        onCopyRetryForItem={(item) => void handleCopyRetryForItem(item)}
+        onResetWarnings={() => setParseWarnings([])}
+        onPushToGitHub={onPushToGitHub}
+      />
     </section>
   );
-}
+});

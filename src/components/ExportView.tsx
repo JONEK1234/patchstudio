@@ -11,7 +11,7 @@ import {
   Upload,
   Wrench,
 } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { memo, useState } from 'react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { Project } from '../types';
 import { buildProjectZipBlob, buildSingleFileHtml } from '../utils/bundler';
@@ -34,7 +34,7 @@ function slugify(name: string): string {
   );
 }
 
-export function ExportView({
+export const ExportView = memo(function ExportView({
   project,
   allProjects,
   onImportProjects,
@@ -423,4 +423,4 @@ export function ExportView({
       </div>
     </div>
   );
-}
+});

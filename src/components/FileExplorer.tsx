@@ -16,7 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { memo, useDeferredValue, useMemo, useState } from 'react';
 import { ProjectFile } from '../types';
 import { countLines, sanitizeFilePath } from '../utils/patchEngine';
 
@@ -61,7 +61,7 @@ function getBaseName(path: string): string {
   return idx >= 0 ? path.slice(idx + 1) : path;
 }
 
-export function FileExplorer({
+export const FileExplorer = memo(function FileExplorer({
   files,
   selectedPath,
   onSelectFile,
@@ -76,11 +76,12 @@ export function FileExplorer({
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearch = useDeferredValue(searchQuery);
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
 
   const filteredFiles = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     if (!q) return files.map((file) => ({ file, hits: 0 }));
 
     const result: Array<{ file: ProjectFile; hits: number }> = [];
@@ -101,9 +102,9 @@ export function FileExplorer({
       }
     }
     return result;
-  }, [files, searchQuery]);
+  }, [files, deferredSearch]);
 
-  const useFolderGrouping = files.length > 8 && !searchQuery.trim();
+  const useFolderGrouping = files.length > 8 && !deferredSearch.trim();
 
   const groupedDirs = useMemo(() => {
     if (!useFolderGrouping) return [];
@@ -192,7 +193,7 @@ export function FileExplorer({
       <div
         key={file.path}
         title={file.path}
-        className={`group flex items-center justify-between gap-1 px-2 py-1.5 rounded-md cursor-pointer transition-colors ${
+        className={`cv-auto group flex items-center justify-between gap-1 px-2 py-1.5 rounded-md cursor-pointer transition-colors ${
           active
             ? 'bg-blue-50 dark:bg-[#1C2536] text-blue-700 dark:text-blue-300'
             : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#181C24]'
@@ -415,4 +416,4 @@ export function FileExplorer({
       </div>
     </aside>
   );
-}
+});

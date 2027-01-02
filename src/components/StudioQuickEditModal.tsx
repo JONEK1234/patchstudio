@@ -54,7 +54,7 @@ export function StudioQuickEditModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-3 sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3 sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-label={`Modifica ${filePath}`}

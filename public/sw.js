@@ -89,12 +89,30 @@ async function cleanResponse(response) {
   }
 }
 
-async function safeCachePut(cache, key, response) {
+const MAX_RUNTIME_CACHE_ENTRIES = 60;
+
+async function trimCache(cache, maxEntries) {
+  try {
+    const keys = await cache.keys();
+    if (keys.length <= maxEntries) return;
+    const excess = keys.length - maxEntries;
+    for (let i = 0; i < excess; i++) {
+      await cache.delete(keys[i]);
+    }
+  } catch {
+    // ignore trim errors
+  }
+}
+
+async function safeCachePut(cache, key, response, trimMax) {
   if (!response || (!response.ok && response.type !== 'opaque')) return;
   try {
     const normalized = response.redirected ? await cleanResponse(response) : response;
     if (normalized && (normalized.ok || normalized.type === 'opaque')) {
       await cache.put(key, normalized);
+      if (trimMax) {
+        await trimCache(cache, trimMax);
+      }
     }
   } catch {
     // Ignore quota or transient storage errors
@@ -215,7 +233,7 @@ async function handleNavigationRequest(request) {
       const cleaned = await cleanResponse(networkResponse);
       await safeCachePut(shellCache, '/', cleaned.clone());
       await safeCachePut(shellCache, '/index.html', cleaned.clone());
-      await safeCachePut(runtimeCache, request, cleaned.clone());
+      await safeCachePut(runtimeCache, request, cleaned.clone(), MAX_RUNTIME_CACHE_ENTRIES);
       return cleaned;
     }
   } catch {
@@ -246,7 +264,7 @@ async function handleImmutableAsset(request) {
 
   const networkResponse = await fetch(request);
   if (networkResponse && networkResponse.ok && networkResponse.status === 200) {
-    await safeCachePut(runtimeCache, request, networkResponse.clone());
+    await safeCachePut(runtimeCache, request, networkResponse.clone(), MAX_RUNTIME_CACHE_ENTRIES);
   }
   return networkResponse;
 }
@@ -262,7 +280,12 @@ async function handleCacheFirstWithRevalidate(request, cacheName) {
 
   const networkResponse = await fetch(request);
   if (networkResponse && (networkResponse.ok || networkResponse.type === 'opaque')) {
-    await safeCachePut(cache, request, networkResponse.clone());
+    await safeCachePut(
+      cache,
+      request,
+      networkResponse.clone(),
+      cacheName === RUNTIME_CACHE ? MAX_RUNTIME_CACHE_ENTRIES : undefined
+    );
   }
   return networkResponse;
 }
